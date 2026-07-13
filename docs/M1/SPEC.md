@@ -24,6 +24,7 @@
 | **FR-003 运行期子集** | 主循环 + 终止判定 + 工具并发 + 死循环检测 + 可序列化 step snapshot |
 | **FR-008 权限 P1** | 工具白名单(只允许注册过的工具) |
 | **FR-008 权限 P3** | Bash 工具的危险命令模式匹配 + 阻断 |
+| **LLM 接入** | 单 Anthropic Messages protocol adapter + Anthropic / GLM / DeepSeek / MiniMax Provider Profile;启动时选择一个 Provider 和模型 |
 
 ## 3. 非范围(Out of Scope,M1 不做)
 
@@ -33,6 +34,9 @@
 - FR-008 P2 路径沙箱、P4 用户确认、P5 Worktree
 - FR-009 上下文压缩、FR-010 记忆、FR-011 SubAgent
 - FR-014 Plan 模式
+- OpenAI-compatible 等第二协议、任意 Provider 插件、自动能力发现
+- 运行中切换 Provider/模型、自动路由、跨 Provider 降级
+- Thinking 内容展示或控制;协议要求的 thinking/signature opaque 往返属于正确性要求,不属于产品功能
 - 多语言版本、Agent Teams
 
 ## 4. 模块清单与依赖
@@ -50,7 +54,7 @@ index.ts(入口)
   │     └── 依赖 permissions/(P1 + P3)
   ├── tools/(6 个工具)
   ├── permissions/(P1 + P3 闸门)
-  └── llm/(SDK 无关接口 + Anthropic adapter + Zod → JSON Schema)
+  └── llm/(SDK 无关接口 + Anthropic protocol adapter + Provider profiles + Zod → JSON Schema)
 ```
 
 ## 5. 核心接口契约(TS 草案)
@@ -61,10 +65,24 @@ index.ts(入口)
 // src/core/types.ts
 export type Role = 'user' | 'assistant' | 'system';
 
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
+export interface OpaqueLlmBlock {
+  readonly type: 'opaque_llm';
+  readonly value: JsonValue;
+}
+
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean; is_recoverable?: boolean };
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean; is_recoverable?: boolean }
+  | OpaqueLlmBlock;
 
 export interface Message {
   role: Role;
@@ -78,6 +96,8 @@ export interface ToolResult {
   is_recoverable: boolean;
 }
 ```
+
+只有 LLM adapter 可以从已验证的模型响应内容块创建 opaque block;TUI、logger、工具调度器和普通用户输入不得渲染、记录、执行或构造 opaque block。
 
 ### 5.2 工具接口
 
@@ -151,7 +171,36 @@ export interface LlmClient {
 }
 ```
 
-Anthropic adapter 负责把 SDK 事件转换为上述事件。`tool_input_delta.partialJson` 只在对应 `content_block_stop` 到达后解析;解析失败作为可恢复的协议错误结束当前 Turn,不得执行不完整工具输入。
+#### 5.3.1 Provider 配置与 Factory
+
+```typescript
+export type LlmProvider = 'anthropic' | 'glm' | 'deepseek' | 'minimax';
+
+export interface LlmConfig {
+  readonly provider: LlmProvider;
+  readonly model: string;
+  readonly apiKey: string;
+  readonly baseUrl: string;
+  readonly maxOutputTokens: number;
+}
+
+export interface ProviderProfile {
+  readonly id: LlmProvider;
+  readonly defaultBaseUrl: string;
+  readonly authMode: 'api-key' | 'auth-token';
+}
+```
+
+| Provider | 默认 Base URL | 认证映射 |
+|----------|----------------|----------|
+| `anthropic` | `https://api.anthropic.com` | `apiKey` |
+| `glm` | `https://open.bigmodel.cn/api/anthropic` | `authToken` |
+| `deepseek` | `https://api.deepseek.com/anthropic` | `apiKey` |
+| `minimax` | `https://api.minimaxi.com/anthropic` | `apiKey` |
+
+`createLlmClient` 显式传入最终 `baseURL`、项目 `Logger` 和 `maxRetries: 0`;`api-key` Profile 同时传入 `authToken: null`;`auth-token` Profile 同时传入 `apiKey: null`;这会阻止 SDK 回退读取厂商环境变量。SDK 重试被禁用,统一使用项目的首个流事件前重试策略。
+
+`AnthropicProtocolAdapter` 负责把 SDK 事件转换为上述事件。`tool_input_delta.partialJson` 只在对应 `content_block_stop` 到达后解析;解析失败作为可恢复的协议错误结束当前 Turn,不得执行不完整工具输入。Adapter 按响应原始顺序保存 text、tool-use 和白名单允许的 opaque block;下一次请求原样还原 opaque block;未知内容块返回 `ProtocolError`,不得猜测或执行。
 
 ### 5.4 Agent Turn 接口
 
@@ -238,7 +287,7 @@ export function buildRuntimeContext(input: {
 
 - 结果必须区分 `exitCode`、`signal`、`timedOut` 和 `cancelled`,并分别生成结构化 ToolResult。
 - stdout + stderr 捕获总量上限为 1 MiB;超过上限后只保留头尾内容和截断标记,不得持续增长内存。
-- 子进程环境从 `process.env` 复制后,移除 `ANTHROPIC_API_KEY` 以及名称匹配 `/(API_KEY|TOKEN|SECRET|PASSWORD)$/i` 的变量。
+- 子进程环境从 `process.env` 复制后,移除名称匹配 `/(API_KEY|TOKEN|SECRET|PASSWORD)$/i` 的变量,包括 `LLM_API_KEY` 和 SDK 可能读取的厂商专属凭据。
 - timeout 或 AbortSignal 触发时终止 shell 及其直接子进程。完整操作系统级进程树隔离不属于 M1。
 
 ## 7. 6 大工具的 LLM description(直接给 LLM 看)
@@ -301,14 +350,19 @@ const DANGEROUS_PATTERNS = [
 | 死循环(> 50 步) | 终止 Loop,显示警告 |
 | 用户 Ctrl+C | 请求运行中则通过 AbortSignal 中断;空闲时退出并显示本次会话摘要 |
 | 上下文超限 | 转换为可恢复领域错误,提示缩短输入或开始新会话;M1 不估算、不压缩 |
+| Provider 返回未知或不一致内容块 | 转 `ProtocolError`,保留脱敏 Provider/request ID,不执行不完整 Tool Use |
+| Provider 认证失败 | 转 `AuthError`,显示 Provider ID,不得显示 Key、Authorization 或完整响应体 |
+
+M1 不执行启动期网络能力探测。四个登记 Provider 的流式 Tool Calling 兼容性由离线契约 fixture 保证;当前选中 Provider 可运行真实集成测试以发现接口漂移。
 
 ## 11. 配置、安全与跨平台约束
 
-- API Key 只通过 `process.env.ANTHROPIC_API_KEY` 读取。shell 环境是默认注入方式;开发者可用 Node.js `--env-file=.env` 注入被 git 忽略的本地文件。
-- 应用不得创建、修改或回显 `.env`,不得把 API Key 写入日志、错误、快照或工具结果。
+- 配置只从 `process.env.LLM_PROVIDER` / `LLM_MODEL` / `LLM_API_KEY` / 可选 `LLM_BASE_URL` 读取。shell 环境是默认注入方式;开发者可用 Node.js `--env-file=.env` 注入被 git 忽略的本地文件。
+- `LLM_PROVIDER`、`LLM_MODEL`、`LLM_API_KEY` 缺失、空字符串或 Provider 未登记时启动失败且不发请求;M1 不提供默认模型。
+- `LLM_BASE_URL` 缺失时使用 Profile 默认值;覆盖值必须是绝对 HTTP(S) URL,非回环地址必须使用 HTTPS。
+- 应用不得读取 `CLAUDE_MODEL` 或厂商专属 Key 变量作为配置回退;不得创建、修改或回显 `.env`,不得把凭据写入日志、错误、快照或工具结果。
 - 日志允许记录经审计的工具名、路径和命令,但必须脱敏凭据、Authorization header、URL 用户信息和疑似 token。
 - Bash 使用当前平台 shell;自动化测试使用 `node -e` 构造成功、失败和超时命令,不得依赖 `ls`、`sleep`、`false` 等单平台命令。
-- `CLAUDE_MODEL` 缺失时使用项目登记的默认模型;空字符串或不合法配置在启动时失败,不得等到首轮请求才暴露。
 - Ctrl+C 使用同一个 AbortSignal 传播到 LLM stream、ToolRegistry 和 Bash。Turn 结束时必须清理 retry timer、stream 订阅和子进程,并把 TUI busy 状态恢复为 false。
 
 ## 12. 验收标准(完整版见 CHECKLIST.md)
