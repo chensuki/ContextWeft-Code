@@ -1,6 +1,6 @@
 # M1 MVP — 任务拆分
 
-> 工期估算:15 个工作日(3 周)
+> 工期估算:16 个工作日
 > 依赖关系:Phase N 必须等 Phase N-1 通过
 > 任务状态:`[ ]` 待开始 / `[~]` 进行中 / `[x]` 完成 / `[!]` 阻塞
 
@@ -13,31 +13,34 @@
 - [ ] **T1.3** 写 `biome.json`(启用 lint + format rules)
 - [ ] **T1.4** 创建目录骨架(`src/core/agent-loop/`、`src/core/prompt/`、`src/core/tool-registry/`、`src/tools/`、`src/llm/`、`src/tui/`、`src/permissions/`、`src/lib/`、`tests/`)
 - [ ] **T1.5** 写 `.gitignore`(忽略 `node_modules/`、`dist/`、`.env`、`*.log`、`coverage/`)
-- [ ] **T1.6** 写 `.env.example`(列出 `ANTHROPIC_API_KEY` 等)
+- [ ] **T1.6** 写 `.env.example`:列出必填 `LLM_PROVIDER` / `LLM_MODEL` / `LLM_API_KEY` 和可选 `LLM_BASE_URL` / `LOG_LEVEL`,不包含真实凭据或默认模型
 - [ ] **T1.7** `pnpm add -D typescript @types/node @types/react tsx vitest @vitest/coverage-v8 @biomejs/biome`
 - [ ] **T1.8** `pnpm add @anthropic-ai/sdk react ink ink-spinner ink-text-input zod fast-glob zod-to-json-schema`
 - [ ] **T1.9** 在 `package.json` 配 scripts(`dev` / `dev:env` / `test` / `lint` / `format` / `typecheck` / `test:coverage`);`dev` 读取调用进程环境,`dev:env` 显式使用 Node `--env-file=.env`,不引入 dotenv
 - [ ] **T1.10** 实现 `src/lib/logger.ts`:统一日志级别和敏感字段脱敏,禁止输出 API Key / Authorization / URL 凭据
-- [ ] **T1.11** 实现 `src/core/types.ts`:通用类型(`Role`、`ContentBlock`、`Message`、`ToolResult`);Message 支持 visible/internal,错误结果含 `is_recoverable`
+- [ ] **T1.11** 实现 `src/core/types.ts`:统一拥有 `Role`、`JsonValue`、`OpaqueLlmBlock`、`ContentBlock`、`Message`、`ToolResult`;Message 支持 visible/internal,错误结果含 `is_recoverable`,`src/llm/types.ts` 不重复定义 `JsonValue` / `OpaqueLlmBlock`
 - [ ] **T1.12** 写 `README.md`(项目介绍 + 安装 + 运行;说明 shell 环境变量与可选 `.env` 注入方式)
 
 **Phase 1 Done 标志**:`pnpm install` 成功,`pnpm typecheck` 通过,`pnpm test` 空跑通过。
 
 ---
 
-## Phase 2 — LLM 客户端(2 天)
+## Phase 2 — LLM 协议适配与 Provider Profile(3 天)
 
-- [ ] **T2.1** 实现 `src/llm/types.ts`:SDK 无关的 `LlmClient` / `LlmStreamRequest` / `LlmToolDefinition` / `LlmStreamEvent` / `TokenUsage`,cache 统计字段可选
-- [ ] **T2.2** 实现 `src/llm/client.ts`:封装 Anthropic SDK,把文本、tool input、block stop、usage、message stop 和错误转换为内部 async event stream
-- [ ] **T2.3** 实现 `src/llm/format.ts`:内部 `Message` ↔ Anthropic API 格式互转,保持 content block 原始顺序
-- [ ] **T2.4** 实现 `src/llm/schema.ts`:Zod input/output schema → JSON Schema 转换(用已登记的 `zod-to-json-schema`)
-- [ ] **T2.5** 实现 `src/llm/errors.ts`:`LLMError` / `RateLimitError` / `AuthError` / `ProtocolError` / `ContextLimitError`,标明可恢复性
-- [ ] **T2.6** 实现 `src/llm/retry.ts`:仅首个流事件前对 429/5xx 重试;优先 Retry-After,否则指数退避 + jitter,最多 3 次;AbortSignal 立即取消 timer
-- [ ] **T2.7** 实现 `src/llm/config.ts`:读取并校验 `ANTHROPIC_API_KEY` / `CLAUDE_MODEL`;缺失或空值在启动时返回脱敏错误;`DEFAULT_MAX_OUTPUT_TOKENS = 4096`
-- [ ] **T2.8** 单测 `tests/llm/`:覆盖格式、schema、碎片化 tool JSON、非法 JSON、stop reason、usage、首事件前重试、首事件后不重试和 Abort 清理
-- [ ] **T2.9** 写 `tests/llm/integration.test.ts`(真实 API,仅当进程环境存在 `ANTHROPIC_API_KEY` 时运行,测试输出不得回显 Key)
+- [ ] **T2.1** `src/llm/types.ts`:定义 SDK 无关的 `LlmClient` / `LlmStreamRequest` / `LlmToolDefinition` / `LlmStreamEvent` / `LlmUiEvent` / `TokenUsage`;内部事件包含 `opaque_block`,UI-safe 类型排除该事件
+- [ ] **T2.2** `src/llm/providers.ts`:登记四个 `ProviderProfile`,包含默认 Base URL 与 `api-key` / `auth-token` 认证映射
+- [ ] **T2.3** `src/llm/config.ts`:只读取通用 `LLM_*` 配置;模型必填且无默认值,非法配置在联网前失败;Base URL 除回环 HTTP 外必须使用 HTTPS
+- [ ] **T2.4** `src/llm/factory.ts`:按 Profile 显式映射 SDK 认证并把相反字段设为 `null`,传入项目 logger 与 `maxRetries: 0`,中和 SDK ambient 认证回退并返回 `AnthropicProtocolAdapter`
+- [ ] **T2.5** `src/llm/anthropic-protocol-adapter.ts`:转换 text/tool/stop/usage/error;按 index 聚合白名单 `thinking` / `redacted_thinking` 并在 block stop 发出完整 `opaque_block`,未知内容块返回 `ProtocolError`
+- [ ] **T2.6** `src/llm/format.ts`:实现内部 `Message` ↔ Anthropic Messages 格式互转,保持 text/tool/opaque 原始顺序;仅已验证的 assistant 响应可构造 opaque,拒绝普通输入或非 assistant opaque
+- [ ] **T2.7** `src/llm/schema.ts`:用 `zod-to-json-schema` 实现 Zod → JSON Schema 转换
+- [ ] **T2.8** `src/llm/errors.ts`:归一化 LLM 错误及可恢复性,仅保留脱敏 Provider / request ID
+- [ ] **T2.9** `src/llm/retry.ts`:作为唯一重试所有者,仅首事件前重试 429、可重试 5xx 和连接失败;遵守 Retry-After,否则指数退避 + jitter,最多 3 次;Abort 永不重试,Agent Loop 不重试 LLM
+- [ ] **T2.10** `tests/fixtures/llm/{anthropic,glm,deepseek,minimax}`:以相同断言覆盖纯文本、单/多工具调用、碎片参数、多轮结果、opaque 往返与脱敏、stop/usage/request ID、auth/rate/context/protocol/non-standard errors
+- [ ] **T2.11** `tests/llm/` 单元与契约测试:覆盖 config/profile/auth 隔离(含 ambient `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`)、格式转换、opaque UI 排除与注入拒绝、非法 JSON/未知内容块、重试/禁止重放/Abort
+- [ ] **T2.12** `tests/llm/integration.test.ts`:仅在所选 Provider 的通用 `LLM_*` 配置完整时运行真实集成,验证短文本和无副作用工具调用,不得输出 Key 或隐藏推理
 
-**Phase 2 Done 标志**:`LlmClient.stream()` 能输出完整内部事件序列,碎片化 tool input 正确解析,首事件后的失败不重放。
+**Phase 2 Done 标志**:四个 Provider fixture 产生相同内部语义;碎片化 tool input 只执行一次;opaque 可原样往返且不进入 UI;SDK 环境回退与内建重试均已禁用。
 
 ---
 
@@ -66,8 +69,8 @@
 
 ## Phase 4 — Agent Turn / ReAct Loop(3 天)
 
-- [ ] **T4.1** `src/core/agent-loop/types.ts`:`AgentTurnConfig` / `AgentTurnResult` / `AgentStepSnapshot`
-- [ ] **T4.2** `src/core/agent-loop/loop.ts`:实现 `runAgentTurn(config): Promise<AgentTurnResult>`,不修改传入 messages
+- [ ] **T4.1** `src/core/agent-loop/types.ts`:定义 `AgentTurnConfig` / `AgentTurnResult` / `AgentStepSnapshot` / `SnapshotMessage` / `SnapshotContentBlock` / `SnapshotOpaqueLlmBlock`,`AgentTurnConfig.onEvent` 只接收 `LlmUiEvent`
+- [ ] **T4.2** `src/core/agent-loop/loop.ts`:实现 `runAgentTurn(config): Promise<AgentTurnResult>`,不修改传入 messages;按原始顺序消费并保存 `opaque_block`,只向 UI 转发 `LlmUiEvent`,Agent Loop 永不重试 LLM
   - while (steps < maxSteps) 循环
   - 调用 `llmClient.stream`
   - 把 ToolRegistry 的 ToolSpec 转换为 `LlmToolDefinition`
@@ -77,7 +80,7 @@
 - [ ] **T4.4** 实现工具并发执行(`Promise.all`),tool-result 按原 tool-use 顺序回填
 - [ ] **T4.5** 实现死循环检测:对 `{ name, input }` 递归排序 key 后序列化,维护最近 N 个调用签名;结果文本不参与判定
 - [ ] **T4.6** 实现异常隔离:工具抛错 → 结构化 ToolResult;WriteFile/EditFile/Bash 按非幂等操作处理,执行后不得因 LLM 断流而重放
-- [ ] **T4.7** 实现 `AgentStepSnapshot`:每步输出可 JSON 序列化的 step、消息列表和近期调用签名;M1 不落会话文件
+- [ ] **T4.7** 实现 `AgentStepSnapshot`:逐层复制为新对象,按原类型与顺序把 opaque 值替换为脱敏占位符,不得修改 live history;快照只用于观察且不得作为 LLM 输入,M1 不落会话文件
 - [ ] **T4.8** `src/core/prompt/system-prompt.ts`:实现稳定规则 `buildSystemPrompt()`,不得包含 cwd 或完整 tool schema
 - [ ] **T4.9** `src/core/prompt/runtime-context.ts`:实现 `buildRuntimeContext({ cwd, platform })`,返回 `visibility: 'internal'` 的 Turn-local user message
 - [ ] **T4.10** 单测 `tests/core/agent-loop/`:mock LLM + mock 工具,验证各种路径
@@ -87,6 +90,9 @@
   - 死循环被检测
   - 同一响应内多个工具并发执行,结果按原 tool_use 顺序回填
   - snapshot 可 JSON round-trip,不含 API Key
+  - opaque 不进入 UI/日志,在 snapshot 中仅保留脱敏类型/顺序占位符
+  - 拒绝普通输入或非 assistant 消息注入 opaque
+  - snapshot 不得用作请求历史发送给 LLM
   - 输入 messages 不被修改,新数组包含本 Turn 完整消息
   - 流开始后失败不重放 LLM 请求或已执行工具
   - system prompt 不含动态 cwd 或 tool schema,runtime context 含 cwd/platform
@@ -116,7 +122,7 @@
 - [ ] **T6.3** `src/tui/components/InputBox.tsx`:输入组件,Enter 提交、Ctrl+O 插入换行;先用 Ink 按键事件测试确认 Ctrl+O 可独立识别;M1 不实现 ↑/↓ 历史回溯
 - [ ] **T6.4** `src/tui/components/ToolCall.tsx`:工具调用可视化(`🔧 ReadFile(...)` 样式)
 - [ ] **T6.5** `src/tui/colors.ts`:颜色常量(用户 = 蓝、助手 = 默认、工具 = 灰、成功 = 绿、失败 = 红)
-- [ ] **T6.6** `src/tui/hooks/useAgentTurn.ts`:把 LlmStreamEvent 桥接到 React state,同一渲染周期批量合并 text delta
+- [ ] **T6.6** `src/tui/hooks/useAgentTurn.ts`:把 `LlmUiEvent` 桥接到 React state,同一渲染周期批量合并 text delta
 - [ ] **T6.7** `src/tui/hooks/useConversation.ts`:持有 messages、`idle | running`、一个 pending message 和当前 AbortController
 - [ ] **T6.8** 实现提交状态机:idle 时启动 Turn;running 且 pending 为空时保存一条;pending 已占用时提示忙碌且不覆盖;Turn 结束后自动消费 pending
 - [ ] **T6.9** TUI 单测:Ctrl+O、单活跃 Turn、pending 容量 1、自动消费、重复提交提示、Ctrl+C 清理和 batched render
@@ -128,7 +134,7 @@
 
 ## Phase 7 — 集成 + 验收(2 天)
 
-- [ ] **T7.1** `src/index.ts`:CLI 入口,流程 = 校验 env/model → 初始化 LlmClient → 注册 6 工具 → 构建稳定 system prompt → 启动 TUI;用户提交后运行 Agent Turn
+- [ ] **T7.1** `src/index.ts`:CLI 入口,流程 = 校验 LLM Provider/model/key/base URL → 初始化 LlmClient → 注册 6 工具 → 构建稳定 system prompt → 启动 TUI;用户提交后运行 Agent Turn
 - [ ] **T7.2** 端到端测试 `tests/e2e/demo.test.ts`:用脚本注入用户输入,验证完整闭环(可 mock LLM 加快)
 - [ ] **T7.3** 跑 `pnpm test:coverage`,确认 ≥ 80%
 - [ ] **T7.4** 跑 `pnpm lint`,确认 0 警告
@@ -138,7 +144,7 @@
 - [ ] **T7.8** 逐条对照 `CHECKLIST.md` 打勾
 - [ ] **T7.9** 实现 `tests/performance/measure.ts`:预热 5 次、采集 30 次、nearest-rank P95;本地 mock 指标与真实 API 首 token 指标分开输出
 - [ ] **T7.10** 在 Windows、Linux、macOS CI 或等价环境运行跨平台用例;命令 fixture 使用 `node -e`,不使用 `ls` / `sleep` / `false`
-- [ ] **T7.11** e2e 工程边界:两轮消息顺序、一个 pending message、首事件后断流不重放工具、Ctrl+C 无残留 busy、Bash 看不到 API Key、上下文超限可恢复
+- [ ] **T7.11** e2e 工程边界:两轮消息顺序、一个 pending message、首事件后断流不重放工具、Ctrl+C 无残留 busy、Bash 看不到 LLM 或厂商专属凭据、上下文超限可恢复、四 Provider fixture 契约一致
 
 **Phase 7 Done 标志**:所有勾选框打勾,DoD 全部满足。
 
@@ -149,26 +155,26 @@
 | Phase | 范围 | 工作日 | 累计 |
 |-------|------|--------|------|
 | 1 | 脚手架 | 1 | 1 |
-| 2 | LLM 客户端 | 2 | 3 |
-| 3 | 6 工具 + 注册表 | 3 | 6 |
-| 4 | Agent Loop | 3 | 9 |
-| 5 | 权限 P1+P3 | 1 | 10 |
-| 6 | TUI | 3 | 13 |
-| 7 | 集成 + 验收 | 2 | 15 |
+| 2 | LLM 协议适配与 Provider Profile | 3 | 4 |
+| 3 | 6 工具 + 注册表 | 3 | 7 |
+| 4 | Agent Loop | 3 | 10 |
+| 5 | 权限 P1+P3 | 1 | 11 |
+| 6 | TUI | 3 | 14 |
+| 7 | 集成 + 验收 | 2 | 16 |
 
 ## 风险与备选
 
 | 风险 | 备选方案 |
 |------|---------|
-| Anthropic API 配额限制 | 切换到 `claude-haiku-4-5` 调试 |
+| Anthropic Messages 兼容行为漂移 | 四 Provider 共用离线契约测试;真实集成测试失败时先更新 fixture 并定位最小差异,不得直接复制厂商 adapter |
 | Ink / shell 在不同平台行为不一致 | Windows、Linux、macOS 使用同一组 Node 命令 fixture;平台差异测试不得跳过 |
 | `EditFile` 大文件性能 | M1 限制文件 < 1MB |
 | Ripgrep 依赖 | Grep 工具 fallback 到纯 Node `fs.readFile` 遍历 |
 
 ## 关键里程碑
 
-- **Day 3** = LLM 客户端能流式调用
-- **Day 6** = 6 工具能单独跑通
-- **Day 9** = Agent Turn / ReAct Loop 单测全过
-- **Day 13** = TUI 能流式渲染
-- **Day 15** = Demo 场景全部跑通,M1 完成
+- **Day 4** = 四 Provider 通过统一 LLM 协议契约
+- **Day 7** = 6 工具能单独跑通
+- **Day 10** = Agent Turn / ReAct Loop 单测全过
+- **Day 14** = TUI 能流式渲染
+- **Day 16** = Demo 场景全部跑通,M1 完成
