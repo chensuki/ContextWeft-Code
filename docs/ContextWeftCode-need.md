@@ -45,14 +45,14 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 - 15 项核心功能模块(见第 5 章)
 - 四语言实现版本(Java / Go / Python / TypeScript)
 - TUI 终端交互(Ink / Bubble Tea / Textual / JLine)
-- Anthropic Claude API 作为首个 LLM 后端
+- Anthropic Messages 协议作为首个 LLM 接入协议,通过 Provider Profile 支持 Anthropic、GLM、DeepSeek、MiniMax
 - MCP 协议接入(STDIO / HTTP)
 - Spec 开发模式三件套(`spec.md` / `tasks.md` / `checklist.md`)
 
 ### 2.2 Out of Scope(本版本不交付)
 - GUI / Web UI
 - 移动端 / 桌面应用
-- 多 LLM 后端适配(仅 Anthropic)
+- OpenAI-compatible 等第二协议、运行中模型切换、自动路由与跨 Provider 故障转移
 - 云托管 / SaaS 服务
 - 视觉化 Agent 编排
 
@@ -276,11 +276,11 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 
 ### 7.1 技术栈约束
 - **运行时版本下限**:Node.js 20+ / Python 3.11+ / Go 1.22+ / JDK 21+
-- **LLM 后端**:v1.0 仅 Anthropic Claude 系列(预留 OpenAI-compatible adapter 接口)
+- **LLM 接入**:v1.0 首批支持 Anthropic、GLM、DeepSeek、MiniMax,统一使用 Anthropic Messages 协议;Core 仅依赖 `LlmClient`
 - **终端协议**:ANSI / VT100 兼容,Windows Terminal + WSL 验证
 
 ### 7.2 协议约束
-- Function Calling 遵循 OpenAI / Anthropic schema 规范
+- **Function Calling**:M1 内部工具契约保持 SDK 无关,由 Anthropic protocol adapter 转换为 Messages tools/content blocks
 - MCP 遵循 Model Context Protocol 2025-06-18 spec
 - 内部 IPC 使用 JSON-RPC 2.0(便于多语言子进程协作)
 
@@ -301,7 +301,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 | 里程碑 | 范围 | 语言 | 验收 |
 |--------|------|------|------|
 | **M0** 脚手架 | 仓库结构 + Spec 三件套 + CLAUDE.md + CI | TS | 空仓库可跑通构建 |
-| **M1** MVP | FR-001 基础 TUI / FR-002 / FR-003 运行期主循环 / FR-008(P1+P3) | TS P1 | 能在终端跑通最小闭环;不含历史回溯与跨进程恢复 |
+| **M1** MVP | FR-001 基础 TUI / FR-002 / FR-003 运行期主循环 / FR-008(P1+P3) / Anthropic Messages 四 Provider Profile | TS P1 | 任选一个已配置 Provider 跑通终端最小闭环;不含历史回溯与跨进程恢复 |
 | **M2** 多语言骨架 | 同 M1 切到 Python / Go / Java | 四语言 | 同一 e2e 在四语言通过 |
 | **M3** 协议扩展 | FR-004 MCP / FR-005 Skill / FR-006 Slash / FR-007 Hook | TS P1 | 加载外部 MCP server 跑通 |
 | **M4** 记忆 / 权限 | FR-008(P2+P4+P5) / FR-009 / FR-010 | 四语言 | 长会话不 OOM,5 层权限闸门完整生效 |
@@ -315,12 +315,13 @@ M1 以“可靠跑通单进程、内存态最小闭环”为目标。以下能�
 - 稳定 system prompt 与动态运行时上下文分离;工具定义只通过 Function Calling schema 提交
 - 单会话只运行一个 Agent Turn,运行期间最多缓存一条待发送消息
 - LLM 仅在收到首个流事件前自动重试;流开始后不得重放 Turn 或已执行工具
+- 单个 Anthropic protocol adapter 支持四个 Provider Profile;模型和 Provider 只在启动时选择,不进入 Agent Loop
 - WriteFile / EditFile / Bash 视为非幂等操作,不得自动重试
 - 文件路径统一相对会话 cwd 规范化;Bash 子进程移除敏感环境变量并限制输出
 - 用户取消通过同一 AbortSignal 传播到 LLM、工具和子进程,结束后不得残留 busy 状态
 - 模型返回上下文超限时转换为明确、可恢复错误,不在 M1 内实现估算或压缩
 
-M1 不实现 Prompt Cache、token 预估、上下文压缩、会话持久化、P2/P4/P5、Skill、Memory、Hook 或多模型后端。后续能力复用现有 `LlmClient`、Prompt 构建函数、`PermissionChecker` 和 `AgentStepSnapshot` 扩展;禁止为尚无 M1 消费者的能力预建空壳框架。
+M1 不实现 Prompt Cache、token 预估、上下文压缩、会话持久化、P2/P4/P5、Skill、Memory、Hook、OpenAI-compatible 等第二协议、运行中模型切换或自动路由。后续能力复用现有 `LlmClient`、Prompt 构建函数、`PermissionChecker` 和 `AgentStepSnapshot` 扩展;禁止为尚无 M1 消费者的能力预建空壳框架。
 
 ---
 
@@ -328,7 +329,7 @@ M1 不实现 Prompt Cache、token 预估、上下文压缩、会话持久化、P
 
 | ID | 风险 | 等级 | 缓解措施 |
 |----|------|------|----------|
-| R1 | LLM Function Calling schema 厂商差异 | 高 | Core 层抽象 `ToolSpec` 接口,各厂商写 adapter |
+| R1 | Anthropic Messages 兼容实现存在内容块、认证和错误体差异 | 高 | 单协议 adapter + Provider Profile;四家使用同一离线契约测试,真实 API 测试发现漂移后只加最小特例 |
 | R2 | MCP 生态成熟度不足 | 中 | 优先用官方 SDK,自实现降级路径 |
 | R3 | 沙箱 / 权限不可靠 | 高 | 多层防御 + 默认 deny |
 | R4 | 四语言一致性维护成本 | 中 | 同一 e2e suite 跨语言跑,差异定位到接口 |
