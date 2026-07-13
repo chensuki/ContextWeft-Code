@@ -14,7 +14,7 @@
 - [ ] **A.5** `pnpm test` 通过
 - [ ] **A.6** `pnpm test:coverage` ≥ 80%
 - [ ] **A.7** `pnpm dev` 启动 TUI,显示欢迎界面
-- [ ] **A.8** `LLM_PROVIDER` 缺失、空字符串或未登记时在发起请求前失败;`LLM_MODEL` 缺失或空字符串时同样失败,项目不提供默认模型;默认 max output tokens = 4096
+- [ ] **A.8** **配置 fail-fast**:`LLM_PROVIDER` 缺失、空字符串或未登记,`LLM_MODEL` 缺失或空字符串,`LLM_API_KEY` 缺失或空字符串,均在构造 `LlmClient` 或发起网络请求前失败;另将通用 `LLM_*` 配置留空或配置不完整,同时设置 ambient `CLAUDE_MODEL`、`ANTHROPIC_API_KEY` 和 `ANTHROPIC_AUTH_TOKEN`,应仍在 client/请求创建前失败;项目无默认模型,也不从厂商专属 Key 回退;默认 max output tokens = 4096
 - [ ] **A.9** **Base URL 映射**:`LLM_BASE_URL` 缺失时 `anthropic` → `https://api.anthropic.com`,`glm` → `https://open.bigmodel.cn/api/anthropic`,`deepseek` → `https://api.deepseek.com/anthropic`,`minimax` → `https://api.minimaxi.com/anthropic`;覆盖值必须是绝对 HTTP(S) URL,仅回环地址允许 HTTP,其余必须 HTTPS
 - [ ] **A.10** **进程级选择**:每次启动只创建一个活跃 `LlmClient`,且只使用一个 Provider 和一个显式模型;运行中不能切换 Provider 或模型
 
@@ -56,7 +56,7 @@
 - [ ] **C.8** **Step snapshot**:每步 snapshot 可 JSON stringify/parse round-trip,含 step、messages、recentToolSignatures;按原顺序将 opaque 值替换为仅保留原始类型的脱敏占位符,不含隐藏值、其 hash 或 key;快照与其内层均是新对象,不修改 live history,且 `SnapshotMessage` 不得作为 LLM 请求历史
 - [ ] **C.9** **多轮所有权**:连续运行两个 Agent Turn,输入 messages 未被修改,返回历史按 user/assistant/tool-result 顺序完整追加
 - [ ] **C.10** **流式 tool input**:把一个 JSON 工具参数拆成多个 delta,只在 content block stop 后解析并执行一次;非法 JSON 不执行工具
-- [ ] **C.11** **Content block 顺序**:assistant 混合 text/tool-use/opaque 时按模型原顺序保存;TUI、logger 和工具调度器忽略 opaque,下一次 LLM 请求按原位恢复其 wire block;并发工具结果按 tool-use 原顺序回填
+- [ ] **C.11** **Content block 顺序与可见性**:assistant 混合 text/tool-use/opaque 时按模型原顺序保存;捕获 `AgentTurnConfig.onEvent`,断言它只收到 `LlmUiEvent` 且永不收到 `opaque_block`;TUI、logger 和工具调度器均忽略 opaque,仅私有的 live 内存 assistant history 保留 opaque 数据并在下一次 LLM 请求按原位恢复其 wire block;并发工具结果按 tool-use 原顺序回填
 - [ ] **C.12** **首事件前重试**:仅 429、可重试 5xx 或连接失败可在首个流事件前重试;遵守 Retry-After,否则 backoff + jitter,最多重试 3 次;仅 `src/llm/retry.ts` 拥有重试逻辑,Abort 立即取消且永不重试
 - [ ] **C.13** **流开始后不重放**:收到任一 event 后模拟断流,Turn 返回可恢复错误,LLM 请求和 WriteFile/EditFile/Bash 调用次数均不增加
 - [ ] **C.14** **Prompt 分离**:system prompt 不含 cwd/platform/完整 tool schema;internal runtime context 含 cwd/platform、发送给 LLM 但不在 TUI 渲染;工具仅出现在 LLM tools 参数
@@ -65,6 +65,7 @@
 - [ ] **C.17** **认证映射**:Anthropic/DeepSeek/MiniMax 只传 `apiKey` 并显式设 `authToken: null`;GLM 只传 `authToken` 并显式设 `apiKey: null`;ambient SDK 环境变量不能覆盖显式映射
 - [ ] **C.18** **SDK / Factory / 重试组合**:SDK 使用 `maxRetries: 0` 和项目 logger;factory 返回经 `withPreStreamRetry(adapter, policy)` 装饰的 `LlmClient`,adapter 每次只发起一次 SDK 请求,Agent Loop 永不重试
 - [ ] **C.19** **内容块协议防线**:未知或结构异常的内容块转为 `ProtocolError`,不渲染、不记录响应体、不执行工具;拒绝普通输入或非 assistant message 注入 opaque
+- [ ] **C.20** **选中 Provider 真实集成**:`tests/llm/integration.test.ts` 仅在任选一个已选 Provider 的通用 `LLM_PROVIDER` / `LLM_MODEL` / `LLM_API_KEY` 配置完整时运行,否则 skip;验证短文本和无副作用工具调用,永不要求同时配置四家凭据,且输出不含 Key 或隐藏推理
 
 ## D. 权限 P1 + P3 验证
 
