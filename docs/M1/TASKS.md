@@ -29,7 +29,7 @@
 
 - [ ] **T2.1** `src/llm/types.ts`:定义 SDK 无关的 `LlmClient` / `LlmStreamRequest` / `LlmToolDefinition` / `LlmStreamEvent` / `LlmUiEvent` / `TokenUsage`;内部事件包含 `opaque_block`,UI-safe 类型排除该事件
 - [ ] **T2.2** `src/llm/providers.ts`:登记四个 `ProviderProfile`,包含默认 Base URL 与 `api-key` / `auth-token` 认证映射
-- [ ] **T2.3** `src/llm/config.ts`:只读取通用 `LLM_*` 配置;模型必填且无默认值,非法配置在联网前失败;Base URL 除回环 HTTP 外必须使用 HTTPS
+- [ ] **T2.3** `src/llm/config.ts`:实现并导出 `DEFAULT_MAX_OUTPUT_TOKENS = 4096`,构建 `LlmConfig` 时用作 `maxOutputTokens`;只读取通用 `LLM_*` 配置,模型必填且不提供默认值,非法配置在联网前失败;Base URL 除回环 HTTP 外必须使用 HTTPS
 - [ ] **T2.4** `src/llm/factory.ts`:按 Profile 显式映射 SDK 认证并把相反字段设为 `null`,传入项目 logger,构造 `maxRetries: 0` 的单次尝试 `AnthropicProtocolAdapter`;中和 SDK ambient 认证回退,最终以 `withPreStreamRetry(adapter, policy)` 返回 `LlmClient`
 - [ ] **T2.5** `src/llm/anthropic-protocol-adapter.ts`:转换 text/tool/stop/usage/error;按 index 聚合白名单 `thinking` / `redacted_thinking` 并在 block stop 发出完整 `opaque_block`,未知内容块返回 `ProtocolError`
 - [ ] **T2.6** `src/llm/format.ts`:实现内部 `Message` ↔ Anthropic Messages 格式互转,保持 text/tool/opaque 原始顺序;仅已验证的 assistant 响应可构造 opaque,拒绝普通输入或非 assistant opaque

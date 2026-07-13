@@ -179,6 +179,8 @@ export interface LlmClient {
 ```typescript
 export type LlmProvider = 'anthropic' | 'glm' | 'deepseek' | 'minimax';
 
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+
 export interface LlmConfig {
   readonly provider: LlmProvider;
   readonly model: string;
@@ -193,6 +195,9 @@ export interface ProviderProfile {
   readonly authMode: 'api-key' | 'auth-token';
 }
 ```
+
+`DEFAULT_MAX_OUTPUT_TOKENS` 是 M1 配置常量。`loadLlmConfig` 使用它设置 `maxOutputTokens`;`LLM_MODEL`
+仍为必填项且无默认值。该配置契约不依赖具体 SDK。
 
 | Provider | 默认 Base URL | 认证映射 |
 |----------|----------------|----------|

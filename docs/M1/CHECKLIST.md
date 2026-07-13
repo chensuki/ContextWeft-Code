@@ -14,7 +14,7 @@
 - [ ] **A.5** `pnpm test` 通过
 - [ ] **A.6** `pnpm test:coverage` ≥ 80%
 - [ ] **A.7** `pnpm dev` 启动 TUI,显示欢迎界面
-- [ ] **A.8** **配置 fail-fast**:`LLM_PROVIDER` 缺失、空字符串或未登记,`LLM_MODEL` 缺失或空字符串,`LLM_API_KEY` 缺失或空字符串,均在构造 `LlmClient` 或发起网络请求前失败;另将通用 `LLM_*` 配置留空或配置不完整,同时设置 ambient `CLAUDE_MODEL`、`ANTHROPIC_API_KEY` 和 `ANTHROPIC_AUTH_TOKEN`,应仍在 client/请求创建前失败;项目无默认模型,也不从厂商专属 Key 回退;默认 max output tokens = 4096
+- [ ] **A.8** **配置 fail-fast**:`LLM_PROVIDER` 缺失、空字符串或未登记,`LLM_MODEL` 缺失或空字符串,`LLM_API_KEY` 缺失或空字符串,均在构造 `LlmClient` 或发起网络请求前失败;另将通用 `LLM_*` 配置留空或配置不完整,同时设置 ambient `CLAUDE_MODEL`、`ANTHROPIC_API_KEY` 和 `ANTHROPIC_AUTH_TOKEN`,应仍在 client/请求创建前失败;项目无默认模型,也不从厂商专属 Key 回退;默认 `maxOutputTokens` 使用 `DEFAULT_MAX_OUTPUT_TOKENS = 4096`
 - [ ] **A.9** **Base URL 映射**:`LLM_BASE_URL` 缺失时 `anthropic` → `https://api.anthropic.com`,`glm` → `https://open.bigmodel.cn/api/anthropic`,`deepseek` → `https://api.deepseek.com/anthropic`,`minimax` → `https://api.minimaxi.com/anthropic`;覆盖值必须是绝对 HTTP(S) URL,仅回环地址允许 HTTP,其余必须 HTTPS
 - [ ] **A.10** **进程级选择**:每次启动只创建一个活跃 `LlmClient`,且只使用一个 Provider 和一个显式模型;运行中不能切换 Provider 或模型
 
@@ -121,7 +121,7 @@
 - [ ] **H.5** `package.json` 依赖与 AGENTS.md / CLAUDE.md 技术栈登记一致
 - [ ] **H.6** `README.md` 含:项目介绍 + 安装 + 使用 + Demo 截图 + 架构图
 - [ ] **H.7** `react` / `@types/react` 已登记且安装,`tsconfig.json` 使用 `jsx: react-jsx`,`pnpm typecheck` 覆盖全部 `.tsx`
-- [ ] **H.8** `src/core` 和 `src/tui` 不导入 `@anthropic-ai/sdk`,也不包含 glm/deepseek/minimax Provider 分支
+- [ ] **H.8** `src/core` 和 `src/tui` 不导入 `@anthropic-ai/sdk`;不读取 `LLM_PROVIDER` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_BASE_URL`;不包含针对 `anthropic` / `glm` / `deepseek` / `minimax` 任一 Provider 的特定分支;只依赖 SDK 无关的 `LlmClient`、事件和消息类型
 - [ ] **H.9** 运行时依赖包含 `@anthropic-ai/sdk` 且不包含 `openai`;Provider 差异仅位于 `ProviderProfile` 或有最小契约测试覆盖的协议分支
 
 ## I. M1 DoD 自检(对照 SRS §8 的 M1 范围)
