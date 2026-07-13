@@ -54,3 +54,4 @@ package-lock.json
 模板素材
 .omc
 .spec-workflow
+.worktrees/
