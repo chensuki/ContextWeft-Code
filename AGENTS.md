@@ -22,7 +22,7 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 | 运行时 | Node.js 20+ (LTS) |
 | 语言 | TypeScript 5+ |
 | 包管理 | pnpm |
-| LLM SDK | `@anthropic-ai/sdk`(Anthropic Claude Sonnet 4.5) |
+| LLM 协议 / SDK | Anthropic Messages / `@anthropic-ai/sdk`(Anthropic、GLM、DeepSeek、MiniMax) |
 | TUI | `react` + `ink` + `ink-spinner` + `ink-text-input` |
 | 类型 | `@types/node` + `@types/react` |
 | Schema / JSON Schema | `zod` + `zod-to-json-schema` |
@@ -63,7 +63,7 @@ ContextWeftCode/
 │   │   ├── bash.ts
 │   │   ├── glob.ts
 │   │   └── grep.ts
-│   ├── llm/                          ← SDK 无关接口 + Anthropic adapter
+│   ├── llm/                          ← SDK 无关接口 + AnthropicProtocolAdapter + Provider profiles
 │   ├── tui/                          ← FR-001 TUI
 │   ├── permissions/                  ← FR-008 P1 + P3
 │   └── lib/logger.ts                 ← 统一日志与敏感信息脱敏
@@ -92,6 +92,9 @@ ContextWeftCode/
 - WriteFile / EditFile / Bash 按非幂等操作处理,不得自动重试
 - Bash 子进程环境必须移除 API Key、token、secret、password 类敏感变量
 - 预留通过已有真实边界扩展,禁止为空壳 Prompt Cache / ContextManager / SessionStore 提前建模块
+- M1 只实现 Anthropic Messages 协议,通过 `ProviderProfile` 支持 `anthropic` / `glm` / `deepseek` / `minimax`;不实现 OpenAI-compatible adapter
+- 每次启动只激活一个 Provider 和一个显式模型;Agent Loop 只依赖 `LlmClient`,不得读取 Provider 或导入厂商 SDK
+- 模型返回但 TUI 不展示的 thinking / signature 内容块必须作为 opaque block 原样往返,不得写入日志或普通快照
 
 ## 6. Spec 工作流(强制)
 
@@ -126,11 +129,15 @@ pnpm typecheck                # tsc --noEmit
 
 ## 9. 环境变量
 
-```
-ANTHROPIC_API_KEY=sk-ant-xxx  # 必填,Anthropic Console 申请
-CLAUDE_MODEL=claude-sonnet-4-5-20250929  # 可选,默认 Sonnet 4.5
-LOG_LEVEL=info                # 可选,debug | info | warn | error
-```
+| 变量 | 必填 | 说明 |
+|------|------|------|
+| `LLM_PROVIDER` | 是 | `anthropic` / `glm` / `deepseek` / `minimax`;每次启动选择一个 |
+| `LLM_MODEL` | 是 | 当前 Provider 的明确模型 ID;项目不提供默认模型 |
+| `LLM_API_KEY` | 是 | 当前 Provider 的凭据;只允许从 `process.env` 读取 |
+| `LLM_BASE_URL` | 否 | 覆盖 Provider 默认端点,用于国际站、本地代理或兼容网关 |
+| `LOG_LEVEL` | 否 | `debug` / `info` / `warn` / `error`,默认 `info` |
+
+`LLM_BASE_URL` 省略时由 Provider Profile 提供默认值。应用不得读取 `CLAUDE_MODEL` 或厂商专属 API Key 变量作为配置回退。
 
 ## 10. Spec 文档引用
 
