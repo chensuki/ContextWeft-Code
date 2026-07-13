@@ -30,17 +30,17 @@
 - [ ] **T2.1** `src/llm/types.ts`:定义 SDK 无关的 `LlmClient` / `LlmStreamRequest` / `LlmToolDefinition` / `LlmStreamEvent` / `LlmUiEvent` / `TokenUsage`;内部事件包含 `opaque_block`,UI-safe 类型排除该事件
 - [ ] **T2.2** `src/llm/providers.ts`:登记四个 `ProviderProfile`,包含默认 Base URL 与 `api-key` / `auth-token` 认证映射
 - [ ] **T2.3** `src/llm/config.ts`:只读取通用 `LLM_*` 配置;模型必填且无默认值,非法配置在联网前失败;Base URL 除回环 HTTP 外必须使用 HTTPS
-- [ ] **T2.4** `src/llm/factory.ts`:按 Profile 显式映射 SDK 认证并把相反字段设为 `null`,传入项目 logger 与 `maxRetries: 0`,中和 SDK ambient 认证回退并返回 `AnthropicProtocolAdapter`
+- [ ] **T2.4** `src/llm/factory.ts`:按 Profile 显式映射 SDK 认证并把相反字段设为 `null`,传入项目 logger,构造 `maxRetries: 0` 的单次尝试 `AnthropicProtocolAdapter`;中和 SDK ambient 认证回退,最终以 `withPreStreamRetry(adapter, policy)` 返回 `LlmClient`
 - [ ] **T2.5** `src/llm/anthropic-protocol-adapter.ts`:转换 text/tool/stop/usage/error;按 index 聚合白名单 `thinking` / `redacted_thinking` 并在 block stop 发出完整 `opaque_block`,未知内容块返回 `ProtocolError`
 - [ ] **T2.6** `src/llm/format.ts`:实现内部 `Message` ↔ Anthropic Messages 格式互转,保持 text/tool/opaque 原始顺序;仅已验证的 assistant 响应可构造 opaque,拒绝普通输入或非 assistant opaque
 - [ ] **T2.7** `src/llm/schema.ts`:用 `zod-to-json-schema` 实现 Zod → JSON Schema 转换
 - [ ] **T2.8** `src/llm/errors.ts`:归一化 LLM 错误及可恢复性,仅保留脱敏 Provider / request ID
-- [ ] **T2.9** `src/llm/retry.ts`:作为唯一重试所有者,仅首事件前重试 429、可重试 5xx 和连接失败;遵守 Retry-After,否则指数退避 + jitter,最多 3 次;Abort 永不重试,Agent Loop 不重试 LLM
-- [ ] **T2.10** `tests/fixtures/llm/{anthropic,glm,deepseek,minimax}`:以相同断言覆盖纯文本、单/多工具调用、碎片参数、多轮结果、opaque 往返与脱敏、stop/usage/request ID、auth/rate/context/protocol/non-standard errors
-- [ ] **T2.11** `tests/llm/` 单元与契约测试:覆盖 config/profile/auth 隔离(含 ambient `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`)、格式转换、opaque UI 排除与注入拒绝、非法 JSON/未知内容块、重试/禁止重放/Abort
+- [ ] **T2.9** `src/llm/retry.ts`:实现 `withPreStreamRetry(adapter, policy)` 作为唯一重试所有者,在首事件前为 429、可重试 5xx 和连接失败创建全新单次尝试;遵守 Retry-After,否则指数退避 + jitter,最多 3 次;adapter 每次只发起一次 SDK 请求,Abort 与 Agent Loop 永不重试
+- [ ] **T2.10** `tests/fixtures/llm/{anthropic,glm,deepseek,minimax}`:提供脱敏 fixture 数据与 builder,覆盖纯文本、单/多工具调用、碎片参数、多轮结果、opaque wire block 与预期归一化事件、stop/usage/request ID、auth/rate/context/protocol/non-standard errors
+- [ ] **T2.11** `tests/llm/` 单元与契约测试:实现遍历四 Provider fixture 的统一断言 harness;覆盖 config/profile/auth 隔离(含 ambient `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`)、格式转换、adapter 级 opaque 协议往返、`LlmUiEvent` 排除、logger/error 脱敏、opaque 注入拒绝、非法 JSON/未知内容块、重试/禁止重放/Abort
 - [ ] **T2.12** `tests/llm/integration.test.ts`:仅在所选 Provider 的通用 `LLM_*` 配置完整时运行真实集成,验证短文本和无副作用工具调用,不得输出 Key 或隐藏推理
 
-**Phase 2 Done 标志**:四个 Provider fixture 产生相同内部语义;碎片化 tool input 只执行一次;opaque 可原样往返且不进入 UI;SDK 环境回退与内建重试均已禁用。
+**Phase 2 Done 标志**:四个 Provider fixture 产生相同内部语义;碎片化 Tool Use 聚合完成后只解析一次;opaque 完成协议往返且被 `LlmUiEvent` 排除;SDK 环境回退与内建重试均已禁用。
 
 ---
 
@@ -90,13 +90,13 @@
   - 死循环被检测
   - 同一响应内多个工具并发执行,结果按原 tool_use 顺序回填
   - snapshot 可 JSON round-trip,不含 API Key
-  - opaque 不进入 UI/日志,在 snapshot 中仅保留脱敏类型/顺序占位符
+  - opaque 不进入 `LlmUiEvent`/日志,在 snapshot 中仅保留脱敏类型/顺序占位符
   - 拒绝普通输入或非 assistant 消息注入 opaque
   - snapshot 不得用作请求历史发送给 LLM
   - 输入 messages 不被修改,新数组包含本 Turn 完整消息
   - 流开始后失败不重放 LLM 请求或已执行工具
   - system prompt 不含动态 cwd 或 tool schema,runtime context 含 cwd/platform
-  - internal runtime context 会发送给 LLM,但 TUI 历史不渲染
+  - internal runtime context 会发送给 LLM,但从可见事件/历史投影中排除
 
 **Phase 4 Done 标志**:用 mock LLM 跑通各种终止路径。
 
@@ -118,14 +118,14 @@
 ## Phase 6 — TUI(3 天)
 
 - [ ] **T6.1** `src/tui/app.tsx`:Ink App 组件,布局 = 历史区 + 输入区
-- [ ] **T6.2** `src/tui/components/Message.tsx`:渲染单条消息(text + tool_use + tool_result)
+- [ ] **T6.2** `src/tui/components/Message.tsx`:渲染单条消息(text + tool_use + tool_result);历史投影跳过 `visibility: 'internal'` 消息和 `opaque_llm` block,意外传入的 snapshot 脱敏占位符也不得渲染
 - [ ] **T6.3** `src/tui/components/InputBox.tsx`:输入组件,Enter 提交、Ctrl+O 插入换行;先用 Ink 按键事件测试确认 Ctrl+O 可独立识别;M1 不实现 ↑/↓ 历史回溯
 - [ ] **T6.4** `src/tui/components/ToolCall.tsx`:工具调用可视化(`🔧 ReadFile(...)` 样式)
 - [ ] **T6.5** `src/tui/colors.ts`:颜色常量(用户 = 蓝、助手 = 默认、工具 = 灰、成功 = 绿、失败 = 红)
 - [ ] **T6.6** `src/tui/hooks/useAgentTurn.ts`:把 `LlmUiEvent` 桥接到 React state,同一渲染周期批量合并 text delta
 - [ ] **T6.7** `src/tui/hooks/useConversation.ts`:持有 messages、`idle | running`、一个 pending message 和当前 AbortController
 - [ ] **T6.8** 实现提交状态机:idle 时启动 Turn;running 且 pending 为空时保存一条;pending 已占用时提示忙碌且不覆盖;Turn 结束后自动消费 pending
-- [ ] **T6.9** TUI 单测:Ctrl+O、单活跃 Turn、pending 容量 1、自动消费、重复提交提示、Ctrl+C 清理和 batched render
+- [ ] **T6.9** TUI 单测:Ctrl+O、单活跃 Turn、pending 容量 1、自动消费、重复提交提示、Ctrl+C 清理和 batched render;组件/历史测试证明 internal 消息、opaque 值及 snapshot 脱敏占位符均不渲染
 - [ ] **T6.10** `src/tui/index.tsx`:导出 `renderApp()`
 
 **Phase 6 Done 标志**:能启动 TUI,流式看到 token,能看到工具调用。
