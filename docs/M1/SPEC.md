@@ -148,9 +148,12 @@ export type LlmStreamEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'tool_input_delta'; index: number; toolUseId: string; name: string; partialJson: string }
   | { type: 'content_block_stop'; index: number }
+  | { type: 'opaque_block'; index: number; block: OpaqueLlmBlock }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'message_stop'; stopReason: string }
   | { type: 'error'; error: LLMError };
+
+export type LlmUiEvent = Exclude<LlmStreamEvent, { type: 'opaque_block' }>;
 
 export interface LlmStreamRequest {
   systemPrompt: string;
@@ -198,9 +201,9 @@ export interface ProviderProfile {
 | `deepseek` | `https://api.deepseek.com/anthropic` | `apiKey` |
 | `minimax` | `https://api.minimaxi.com/anthropic` | `apiKey` |
 
-`createLlmClient` 显式传入最终 `baseURL`、项目 `Logger` 和 `maxRetries: 0`;`api-key` Profile 同时传入 `authToken: null`;`auth-token` Profile 同时传入 `apiKey: null`;这会阻止 SDK 回退读取厂商环境变量。SDK 重试被禁用,统一使用项目的首个流事件前重试策略。
+`createLlmClient` 显式传入最终 `baseURL`、项目 `Logger` 和 `maxRetries: 0`;`api-key` Profile 同时传入 `authToken: null`;`auth-token` Profile 同时传入 `apiKey: null`;这会明确中和 SDK 对 ambient `ANTHROPIC_API_KEY` 和 `ANTHROPIC_AUTH_TOKEN` 的认证回退。SDK 重试被禁用,`src/llm/retry.ts` 是项目唯一的重试所有者;Agent Loop 不得重试。
 
-`AnthropicProtocolAdapter` 负责把 SDK 事件转换为上述事件。`tool_input_delta.partialJson` 只在对应 `content_block_stop` 到达后解析;解析失败作为可恢复的协议错误结束当前 Turn,不得执行不完整工具输入。Adapter 按响应原始顺序保存 text、tool-use 和白名单允许的 opaque block;下一次请求原样还原 opaque block;未知内容块返回 `ProtocolError`,不得猜测或执行。
+`AnthropicProtocolAdapter` 负责把 SDK 事件转换为上述事件。`tool_input_delta.partialJson` 只在对应 `content_block_stop` 到达后解析;解析失败作为可恢复的协议错误结束当前 Turn,不得执行不完整工具输入。Adapter 只对白名单中的 assistant `thinking` / `redacted_thinking` 内容块(包括 signature)按 index 聚合,在对应 `content_block_stop` 时发出一个完整的 `opaque_block`;Agent Loop 按模型原始顺序把它存入 live history,下一次请求原样还原。`onEvent` UI callback 永远收不到 `opaque_block`。未知内容块返回 `ProtocolError`,不得猜测或执行;非 assistant message 中的 opaque block 以及任何用户输入构造的 opaque block 必须拒绝。
 
 ### 5.4 Agent Turn 接口
 
@@ -216,13 +219,29 @@ export interface AgentTurnConfig {
   abortSignal: AbortSignal;
   maxSteps?: number;        // 默认 50
   loopWindow?: number;      // 死循环检测窗口,默认 5
-  onEvent?: (event: LlmStreamEvent) => void;
+  onEvent?: (event: LlmUiEvent) => void;
   onStep?: (snapshot: AgentStepSnapshot) => void;
+}
+
+export interface SnapshotOpaqueLlmBlock {
+  readonly type: 'opaque_llm';
+  readonly redacted: true;
+  readonly originalType: 'thinking' | 'redacted_thinking';
+}
+
+export type SnapshotContentBlock =
+  | Exclude<ContentBlock, OpaqueLlmBlock>
+  | SnapshotOpaqueLlmBlock;
+
+export interface SnapshotMessage {
+  role: Role;
+  content: SnapshotContentBlock[] | string;
+  visibility?: 'visible' | 'internal';
 }
 
 export interface AgentStepSnapshot {
   step: number;
-  messages: Message[];
+  messages: SnapshotMessage[];
   recentToolSignatures: string[];
 }
 
@@ -238,7 +257,7 @@ export interface AgentTurnResult {
 
 `runAgentTurn(config)` 只处理一条新用户消息,从首次 LLM 请求运行到模型不再返回 tool-use、用户取消或终止错误。每个 Turn 调用 `buildRuntimeContext({ cwd, platform: process.platform })`,把 runtime context message 放在本轮 user message 之前。TUI 会话状态持有跨 Turn 的 `messages`;Agent Loop 不持有会话级可变状态,不修改传入数组,返回包含本 Turn 新消息的新数组。
 
-Assistant 的 text/tool-use content block 按模型原始顺序保存。同一响应包含多个 tool-use 时可以并发执行,但所有 tool-result 必须按原 tool-use 顺序组成下一条 user message。每步完成后产生可 JSON 序列化的 `AgentStepSnapshot`;M1 不写入会话文件。死循环签名由规范化的 `{ name, input }` 生成,对象 key 排序后序列化;工具返回文本不参与签名。
+Assistant 的 text/tool-use/opaque content block 按模型原始顺序保存。同一响应包含多个 tool-use 时可以并发执行,但所有 tool-result 必须按原 tool-use 顺序组成下一条 user message。每步完成后产生可 JSON 序列化的 `AgentStepSnapshot`;快照构建必须把 live history 逐层复制为新对象,保持消息与内容块顺序,用 `SnapshotOpaqueLlmBlock` 占位符替换 opaque 值,且绝不修改 live history。`SnapshotMessage` 只能用于观察和诊断,不得发送给 LLM;M1 不写入会话文件。死循环签名由规范化的 `{ name, input }` 生成,对象 key 排序后序列化;工具返回文本不参与签名。
 
 ### 5.5 Prompt 构建契约
 
@@ -342,9 +361,10 @@ const DANGEROUS_PATTERNS = [
 
 | 错误类型 | 处理 |
 |---------|------|
-| LLM API 429/5xx,首个流事件前 | 遵守 Retry-After,否则指数退避 + jitter,最多重试 3 次 |
+| LLM API 429、可重试 5xx 或连接失败,首个流事件前 | 仅由 `src/llm/retry.ts` 重试;遵守 Retry-After,否则指数退避 + jitter,最多重试 3 次 |
 | 已收到任一流事件后断流 | 保留已接收事件,以可恢复错误结束 Turn;不得自动重放请求或工具 |
-| LLM API 4xx(其他) | 不重试,直接报错退出 |
+| AbortSignal 或用户取消 | 立即停止且永不重试;以 `cancelled` 语义返回,不得包装为失败 |
+| LLM API 4xx(其他)、不可重试 5xx 或协议错误 | 不重试,直接以对应领域错误结束 Turn |
 | 工具执行异常 | 转 `ToolResult { content, is_error: true, is_recoverable }` 返回 LLM |
 | 工具达到注册表 deadline | 通过 AbortSignal 终止;返回 `is_recoverable: true` 的超时错误 |
 | 死循环(> 50 步) | 终止 Loop,显示警告 |
@@ -353,7 +373,20 @@ const DANGEROUS_PATTERNS = [
 | Provider 返回未知或不一致内容块 | 转 `ProtocolError`,保留脱敏 Provider/request ID,不执行不完整 Tool Use |
 | Provider 认证失败 | 转 `AuthError`,显示 Provider ID,不得显示 Key、Authorization 或完整响应体 |
 
-M1 不执行启动期网络能力探测。四个登记 Provider 的流式 Tool Calling 兼容性由离线契约 fixture 保证;当前选中 Provider 可运行真实集成测试以发现接口漂移。
+`src/llm/retry.ts` 只允许重试首个流事件前发生的 429、可重试 5xx 和连接失败。SDK 固定 `maxRetries: 0`,Agent Loop 不拥有重试逻辑;收到任一流事件后不得重放 Turn 或已执行工具。Abort/cancel 在任何阶段都不得重试,并返回 `cancelled` 语义。
+
+M1 不执行启动期网络能力探测。`anthropic`、`glm`、`deepseek`、`minimax` 四个登记 Provider 必须各自运行完全相同的离线协议契约 fixture cases:
+
+- pure text;
+- single tool;
+- multiple tools;
+- fragmented args;
+- multi-round tool result;
+- opaque round-trip,并验证 snapshot/UI/log redaction;
+- stop、usage 和 request ID;
+- auth、rate、context、protocol 和 non-standard errors。
+
+上述同一组 fixture cases 是四个 Provider 的最低兼容门槛;当前选中 Provider 仍可运行真实集成测试以发现接口漂移。
 
 ## 11. 配置、安全与跨平台约束
 
