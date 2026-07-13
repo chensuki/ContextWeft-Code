@@ -42,7 +42,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 ## 2. 范围与非范围
 
 ### 2.1 In Scope(本版本交付)
-- 13 项核心功能模块(见第 5 章)
+- 15 项核心功能模块(见第 5 章)
 - 四语言实现版本(Java / Go / Python / TypeScript)
 - TUI 终端交互(Ink / Bubble Tea / Textual / JLine)
 - Anthropic Claude API 作为首个 LLM 后端
@@ -174,13 +174,13 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 - **优先级**:S / **语言**:TS P1,Python P1,Go P2,Java P2
 
 ### FR-008 5 层纵深权限防御
-- **描述**:系统应通过 5 层闸门防御风险操作。
+- **描述**:系统应通过 5 层权限闸门防御风险操作。权限闸门使用 P1-P5 编号,避免与 §4.1 系统架构层 L1-L5 混淆。
 - **验收**(5 层定义):
-  - L1 工具白名单:未注册工具直接拒绝
-  - L2 路径沙箱:写入路径必须在工作区或显式 allowlist
-  - L3 命令审计:`Bash` 工具执行前匹配危险模式(`rm -rf` / `sudo` / `curl | sh` 等)
-  - L4 用户确认:危险操作必须显式 `--yes` 或交互式 y/N
-  - L5 Worktree 隔离:SubAgent 默认在隔离 worktree 执行
+  - P1 工具白名单:未注册工具直接拒绝
+  - P2 路径沙箱:写入路径必须在工作区或显式 allowlist
+  - P3 命令审计:`Bash` 工具执行前匹配危险模式(`rm -rf /` / `sudo` / `curl | sh` 等)
+  - P4 用户确认:危险操作必须显式 `--yes` 或交互式 y/N
+  - P5 Worktree 隔离:SubAgent 默认在隔离 worktree 执行
 - **优先级**:M / **语言**:四语言均 P1
 
 ### FR-009 上下文压缩 + Token 管理
@@ -257,7 +257,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 | | NFR-P-2 | 首 token 延迟 | < 500 ms |
 | | NFR-P-3 | Agent Loop 单步 | < 2.0 s |
 | | NFR-P-4 | 内存占用(P95) | < 300 MB |
-| **安全** | NFR-S-1 | API Key 持久化 | 不落盘明文,仅 OS keychain |
+| **安全** | NFR-S-1 | API Key 管理 | 应用仅从进程环境读取,不主动持久化、不写日志、不提交仓库;本地 `.env` 仅可作为被忽略的开发态注入方式 |
 | | NFR-S-2 | 危险命令漏放 | 0 |
 | | NFR-S-3 | 沙箱逃逸 | 0(覆盖已知 CVE 模式) |
 | | NFR-S-4 | 审计日志 | 所有工具调用可追溯 |
@@ -301,12 +301,26 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 | 里程碑 | 范围 | 语言 | 验收 |
 |--------|------|------|------|
 | **M0** 脚手架 | 仓库结构 + Spec 三件套 + CLAUDE.md + CI | TS | 空仓库可跑通构建 |
-| **M1** MVP | FR-001 / FR-002 / FR-003 / FR-008-L1 | TS P1 | 能在终端跑通最小闭环 |
+| **M1** MVP | FR-001 基础 TUI / FR-002 / FR-003 运行期主循环 / FR-008(P1+P3) | TS P1 | 能在终端跑通最小闭环;不含历史回溯与跨进程恢复 |
 | **M2** 多语言骨架 | 同 M1 切到 Python / Go / Java | 四语言 | 同一 e2e 在四语言通过 |
 | **M3** 协议扩展 | FR-004 MCP / FR-005 Skill / FR-006 Slash / FR-007 Hook | TS P1 | 加载外部 MCP server 跑通 |
-| **M4** 记忆 / 权限 | FR-008 完整 / FR-009 / FR-010 | 四语言 | 长会话不 OOM,危险命令 100% 拦截 |
+| **M4** 记忆 / 权限 | FR-008(P2+P4+P5) / FR-009 / FR-010 | 四语言 | 长会话不 OOM,5 层权限闸门完整生效 |
 | **M5** 多 Agent | FR-011 SubAgent / FR-012 Worktree | TS P1 | 3 并发子任务跑通 |
 | **M6** Teams | FR-013 Agent Teams | TS P1 | 团队配置 + 跨会话复用 |
+
+### 8.1 M1 工程边界
+
+M1 以“可靠跑通单进程、内存态最小闭环”为目标。以下能力属于最小闭环的正确性要求,必须在 M1 实现:
+
+- 稳定 system prompt 与动态运行时上下文分离;工具定义只通过 Function Calling schema 提交
+- 单会话只运行一个 Agent Turn,运行期间最多缓存一条待发送消息
+- LLM 仅在收到首个流事件前自动重试;流开始后不得重放 Turn 或已执行工具
+- WriteFile / EditFile / Bash 视为非幂等操作,不得自动重试
+- 文件路径统一相对会话 cwd 规范化;Bash 子进程移除敏感环境变量并限制输出
+- 用户取消通过同一 AbortSignal 传播到 LLM、工具和子进程,结束后不得残留 busy 状态
+- 模型返回上下文超限时转换为明确、可恢复错误,不在 M1 内实现估算或压缩
+
+M1 不实现 Prompt Cache、token 预估、上下文压缩、会话持久化、P2/P4/P5、Skill、Memory、Hook 或多模型后端。后续能力复用现有 `LlmClient`、Prompt 构建函数、`PermissionChecker` 和 `AgentStepSnapshot` 扩展;禁止为尚无 M1 消费者的能力预建空壳框架。
 
 ---
 
@@ -323,7 +337,9 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 
 ---
 
-## 10. 验收标准(Definition of Done)
+## 10. 完整产品验收标准(Definition of Done)
+
+> 本节用于完整产品版本验收,不是 M1 的完成条件。M1 仅按 §8 的里程碑范围和 `docs/M1/CHECKLIST.md` 验收。
 
 - [ ] 所有 FR(M 级)实现 + 单测 + e2e 通过
 - [ ] NFR 所有指标达到目标值
