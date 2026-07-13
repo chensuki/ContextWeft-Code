@@ -8,13 +8,15 @@
 ## A. 环境与启动
 
 - [ ] **A.1** `pnpm install` 成功,无 peer dep warning
-- [ ] **A.2** 进程环境含 `ANTHROPIC_API_KEY`;若开发者选择本地 `.env`,文件已被 git 忽略且仅通过 `pnpm dev:env` 注入
+- [ ] **A.2** 进程环境含非空 `LLM_PROVIDER` / `LLM_MODEL` / `LLM_API_KEY`;默认从 shell 环境注入,若开发者可选使用本地 `.env`,文件已被 git 忽略且仅通过 `pnpm dev:env` 注入
 - [ ] **A.3** `pnpm typecheck` 通过,0 报错
 - [ ] **A.4** `pnpm lint` 通过,0 警告
 - [ ] **A.5** `pnpm test` 通过
 - [ ] **A.6** `pnpm test:coverage` ≥ 80%
 - [ ] **A.7** `pnpm dev` 启动 TUI,显示欢迎界面
-- [ ] **A.8** 未设置 `CLAUDE_MODEL` 时使用项目默认模型;空字符串配置在启动时失败且不发 API 请求;默认 max output tokens = 4096
+- [ ] **A.8** `LLM_PROVIDER` 缺失、空字符串或未登记时在发起请求前失败;`LLM_MODEL` 缺失或空字符串时同样失败,项目不提供默认模型;默认 max output tokens = 4096
+- [ ] **A.9** **Base URL 映射**:`LLM_BASE_URL` 缺失时 `anthropic` → `https://api.anthropic.com`,`glm` → `https://open.bigmodel.cn/api/anthropic`,`deepseek` → `https://api.deepseek.com/anthropic`,`minimax` → `https://api.minimaxi.com/anthropic`;覆盖值必须是绝对 HTTP(S) URL,仅回环地址允许 HTTP,其余必须 HTTPS
+- [ ] **A.10** **进程级选择**:每次启动只创建一个活跃 `LlmClient`,且只使用一个 Provider 和一个显式模型;运行中不能切换 Provider 或模型
 
 ## B. 6 大工具验证(每个工具手工跑一次)
 
@@ -39,7 +41,7 @@
 - [ ] **B.19** **编辑冲突**:EditFile 唯一匹配后模拟外部修改,返回可恢复冲突且不覆盖新内容;正常编辑保留 BOM/EOL
 - [ ] **B.20** **Bash 退出元数据**:正常、非零、signal、timeout、cancel 分别返回正确 exitCode / signal / timedOut / cancelled
 - [ ] **B.21** **Bash 有界输出**:生成 > 1 MiB stdout/stderr,内存捕获不继续增长且结果包含头尾和截断标记
-- [ ] **B.22** **Bash 环境脱敏**:父进程设置 `ANTHROPIC_API_KEY`、测试 TOKEN/SECRET/PASSWORD,Bash 子进程均读取不到
+- [ ] **B.22** **Bash 环境脱敏**:父进程设置 `LLM_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 以及测试 TOKEN/SECRET/PASSWORD 变量,Bash 子进程均读取不到
 - [ ] **B.23** **Bash 取消清理**:Abort 或 timeout 后 shell 与测试创建的直接子进程均退出
 
 ## C. Agent Turn / ReAct Loop 验证
@@ -51,14 +53,18 @@
 - [ ] **C.5** **手动中断**:请求运行时 Ctrl+C 触发 AbortSignal 且 TUI 保持可用;空闲时 Ctrl+C 退出并显示会话摘要
 - [ ] **C.6** **步数上限**:模拟 50+ 步,Loop 终止不 OOM
 - [ ] **C.7** **工具并发**:同一响应返回多个 tool_use,确认并发执行且 tool_result 按原调用顺序回填
-- [ ] **C.8** **Step snapshot**:每步 snapshot 可 JSON stringify/parse,含 step、messages、recentToolSignatures,且不写磁盘、不含 API Key
+- [ ] **C.8** **Step snapshot**:每步 snapshot 可 JSON stringify/parse round-trip,含 step、messages、recentToolSignatures;按原顺序将 opaque 值替换为仅保留原始类型的脱敏占位符,不含隐藏值、其 hash 或 key;快照与其内层均是新对象,不修改 live history,且 `SnapshotMessage` 不得作为 LLM 请求历史
 - [ ] **C.9** **多轮所有权**:连续运行两个 Agent Turn,输入 messages 未被修改,返回历史按 user/assistant/tool-result 顺序完整追加
 - [ ] **C.10** **流式 tool input**:把一个 JSON 工具参数拆成多个 delta,只在 content block stop 后解析并执行一次;非法 JSON 不执行工具
-- [ ] **C.11** **Content block 顺序**:assistant 混合 text/tool-use 时按模型原顺序保存,并发结果按 tool-use 原顺序回填
-- [ ] **C.12** **首事件前重试**:429/5xx 在首事件前遵守 Retry-After 或 backoff+jitter,最多 3 次;Abort 可立即取消等待
+- [ ] **C.11** **Content block 顺序**:assistant 混合 text/tool-use/opaque 时按模型原顺序保存;TUI、logger 和工具调度器忽略 opaque,下一次 LLM 请求按原位恢复其 wire block;并发工具结果按 tool-use 原顺序回填
+- [ ] **C.12** **首事件前重试**:仅 429、可重试 5xx 或连接失败可在首个流事件前重试;遵守 Retry-After,否则 backoff + jitter,最多重试 3 次;仅 `src/llm/retry.ts` 拥有重试逻辑,Abort 立即取消且永不重试
 - [ ] **C.13** **流开始后不重放**:收到任一 event 后模拟断流,Turn 返回可恢复错误,LLM 请求和 WriteFile/EditFile/Bash 调用次数均不增加
 - [ ] **C.14** **Prompt 分离**:system prompt 不含 cwd/platform/完整 tool schema;internal runtime context 含 cwd/platform、发送给 LLM 但不在 TUI 渲染;工具仅出现在 LLM tools 参数
 - [ ] **C.15** **上下文超限**:模拟模型 context-limit 错误,显示“缩短输入或开始新会话”的可恢复错误,不尝试压缩或重放
+- [ ] **C.16** **四 Provider 统一契约**:Anthropic、GLM、DeepSeek、MiniMax 遍历同一套 fixture matrix,均覆盖纯文本、单/多工具、碎片参数、多轮 tool result、opaque round-trip 与脱敏、stop/usage/request ID,以及 auth/rate/context/protocol/non-standard errors,并产生相同内部语义
+- [ ] **C.17** **认证映射**:Anthropic/DeepSeek/MiniMax 只传 `apiKey` 并显式设 `authToken: null`;GLM 只传 `authToken` 并显式设 `apiKey: null`;ambient SDK 环境变量不能覆盖显式映射
+- [ ] **C.18** **SDK / Factory / 重试组合**:SDK 使用 `maxRetries: 0` 和项目 logger;factory 返回经 `withPreStreamRetry(adapter, policy)` 装饰的 `LlmClient`,adapter 每次只发起一次 SDK 请求,Agent Loop 永不重试
+- [ ] **C.19** **内容块协议防线**:未知或结构异常的内容块转为 `ProtocolError`,不渲染、不记录响应体、不执行工具;拒绝普通输入或非 assistant message 注入 opaque
 
 ## D. 权限 P1 + P3 验证
 
@@ -84,6 +90,7 @@
 - [ ] **E.7** **Pending 容量**:pending 已存在时再次提交只显示忙碌提示,原 pending 内容不被覆盖
 - [ ] **E.8** **Pending 消费**:当前 Turn 完成、失败或取消后自动启动 pending Turn,全程最多一个活跃 Turn
 - [ ] **E.9** **批量渲染**:同一渲染周期收到多个 text delta 时合并 React state 更新,最终文本顺序和内容不变
+- [ ] **E.10** **存储历史渲染**:`Message` 组件/历史投影忽略 `visibility: 'internal'` 消息、`opaque_llm` 值和 snapshot 脱敏占位符,三者都不得出现在终端
 
 ## F. 性能验收(P95)
 
@@ -102,6 +109,7 @@
 - [ ] **G.4** 危险命令清单 100% 拦截(D 节全部通过)
 - [ ] **G.5** 审计日志可记录工具名、路径和命令,但 API Key、Authorization、URL 凭据和疑似 token 均被脱敏
 - [ ] **G.6** Bash 子进程环境不含名称匹配 `/(API_KEY|TOKEN|SECRET|PASSWORD)$/i` 的变量
+- [ ] **G.7** 配置/Provider 错误、日志、snapshot 和测试 fixture 不含 `LLM_API_KEY` 的值、Authorization 内容、真实隐藏推理或任何可恢复的 secret
 
 ## H. 工程验收
 
@@ -112,6 +120,8 @@
 - [ ] **H.5** `package.json` 依赖与 AGENTS.md / CLAUDE.md 技术栈登记一致
 - [ ] **H.6** `README.md` 含:项目介绍 + 安装 + 使用 + Demo 截图 + 架构图
 - [ ] **H.7** `react` / `@types/react` 已登记且安装,`tsconfig.json` 使用 `jsx: react-jsx`,`pnpm typecheck` 覆盖全部 `.tsx`
+- [ ] **H.8** `src/core` 和 `src/tui` 不导入 `@anthropic-ai/sdk`,也不包含 glm/deepseek/minimax Provider 分支
+- [ ] **H.9** 运行时依赖包含 `@anthropic-ai/sdk` 且不包含 `openai`;Provider 差异仅位于 `ProviderProfile` 或有最小契约测试覆盖的协议分支
 
 ## I. M1 DoD 自检(对照 SRS §8 的 M1 范围)
 
@@ -121,7 +131,8 @@
 - [ ] **I.4** FR-008 P1 + P3 实现,单测覆盖
 - [ ] **I.5** 关键路径 e2e 覆盖 100%(tests/e2e/demo.test.ts)
 - [ ] **I.6** 文档 / 教程可读性:新人按 README 30 分钟内跑通 MVP
-- [ ] **I.7** M1 工程边界通过:Prompt/Turn/重试/非幂等/路径/Bash/context-limit 均有自动化验收,未实现延期能力
+- [ ] **I.7** M1 工程边界通过:Prompt/Turn/重试/非幂等/路径/Bash/context-limit/Provider/Profile/opaque block 均有自动化验收,未实现延期能力
+- [ ] **I.8** 四个已登记 Provider 中任选一个完成通用配置后即可运行同一 M1 Loop,其他 Provider 无需同时配置,运行中不切换 Provider 或模型
 
 ## J. 回归与备份
 
