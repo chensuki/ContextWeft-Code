@@ -82,10 +82,13 @@ export function mapSdkError(error: unknown, provider: LlmProvider): LLMError {
   }
   const message = stringField(record, 'message')?.toLowerCase() ?? '';
   if (status === 400 && /context|token.*limit|too many tokens/.test(message)) {
-    return new ContextLimitError(`Context limit exceeded for provider ${provider}`, {
-      ...options,
-      recoverable: true,
-    });
+    return new ContextLimitError(
+      `Context limit exceeded for provider ${provider}; shorten the input or start a new session`,
+      {
+        ...options,
+        recoverable: true,
+      },
+    );
   }
   const retryable = status === undefined || status >= 500;
   return new LLMError(`LLM request failed for provider ${provider}`, {

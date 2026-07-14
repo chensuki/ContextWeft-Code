@@ -6,6 +6,7 @@ import {
   completeConversation,
   createConversationState,
   queueSubmission,
+  summarizeSession,
 } from '../../src/tui/conversation-state.js';
 import { reduceUiEvent } from '../../src/tui/hooks/useAgentTurn.js';
 
@@ -37,6 +38,17 @@ describe('conversation state', () => {
 });
 
 describe('TUI projections', () => {
+  it('summarizes only visible user turns when exiting', () => {
+    const messages: readonly Message[] = [
+      { role: 'user', content: 'runtime', visibility: 'internal' },
+      { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'done' },
+      { role: 'user', content: 'two' },
+    ];
+
+    expect(summarizeSession(messages)).toBe('Session ended · 2 user turns');
+  });
+
   it('does not embed internal or opaque values in rendered elements', () => {
     expect(
       MessageView({ message: { role: 'user', content: 'secret', visibility: 'internal' } }),

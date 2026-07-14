@@ -37,6 +37,9 @@ export function redactSensitive(value: unknown): unknown {
   if (typeof value === 'string') {
     return redactString(value);
   }
+  if (value instanceof Error) {
+    return { name: value.name, message: redactString(value.message) };
+  }
   if (Array.isArray(value)) {
     return value.map((entry) => redactSensitive(entry));
   }

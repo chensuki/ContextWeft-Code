@@ -20,6 +20,14 @@ export function createConversationState(): ConversationState {
   return { messages: [], status: 'idle', pendingMessage: null, notice: null };
 }
 
+/** Creates the final, non-sensitive idle-exit summary. */
+export function summarizeSession(messages: readonly Message[]): string {
+  const turns = messages.filter(
+    (message) => message.role === 'user' && message.visibility !== 'internal',
+  ).length;
+  return `Session ended · ${turns} user turns`;
+}
+
 /** Applies the one-active-turn and one-pending-message submission policy. */
 export function queueSubmission(state: ConversationState, message: string): ConversationTransition {
   if (!message.trim()) return { state, effect: { type: 'none' } };

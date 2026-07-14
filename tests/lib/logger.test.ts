@@ -20,6 +20,15 @@ describe('redactSensitive', () => {
       'Authorization: [REDACTED] https://[REDACTED]@example.com/path',
     );
   });
+
+  it('preserves useful Error details while redacting their messages', () => {
+    const redacted = redactSensitive(new Error('LLM_API_KEY=real-secret is invalid'));
+
+    expect(redacted).toEqual({
+      name: 'Error',
+      message: 'LLM_API_KEY=[REDACTED] is invalid',
+    });
+  });
 });
 
 describe('createLogger', () => {

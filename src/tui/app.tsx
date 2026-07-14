@@ -1,6 +1,6 @@
 import { Box, Text, useApp, useInput } from 'ink';
 import Spinner from 'ink-spinner';
-import { type ReactElement, useCallback, useState } from 'react';
+import { type ReactElement, useCallback, useEffect, useState } from 'react';
 import { runAgentTurn } from '../core/agent-loop/loop.js';
 import type { ToolRegistry } from '../core/tool-registry/index.js';
 import type { LlmClient } from '../llm/types.js';
@@ -8,6 +8,7 @@ import { COLORS } from './colors.js';
 import { InputBox } from './components/InputBox.js';
 import { MessageView } from './components/Message.js';
 import { ToolCall } from './components/ToolCall.js';
+import { summarizeSession } from './conversation-state.js';
 import { useAgentTurn } from './hooks/useAgentTurn.js';
 import { type ConversationRunner, useConversation } from './hooks/useConversation.js';
 
@@ -37,12 +38,26 @@ function createRunner(
   };
 }
 
+function useExitControl(status: 'idle' | 'running', cancel: () => void): boolean {
+  const { exit } = useApp();
+  const [exiting, setExiting] = useState(false);
+  useInput((value, key) => {
+    if (!key.ctrl || value.toLowerCase() !== 'c') return;
+    if (status === 'running') cancel();
+    else setExiting(true);
+  });
+  useEffect(() => {
+    if (exiting) exit();
+  }, [exit, exiting]);
+  return exiting;
+}
+
 /** Renders the interactive M1 terminal conversation. */
 export function App(props: AppProps): ReactElement {
-  const { exit } = useApp();
   const [input, setInput] = useState('');
   const agentUi = useAgentTurn();
   const conversation = useConversation(createRunner(props, agentUi.onEvent, agentUi.reset));
+  const exiting = useExitControl(conversation.state.status, conversation.cancel);
   const submit = useCallback(
     (value: string) => {
       if (!value.trim()) return;
@@ -51,11 +66,6 @@ export function App(props: AppProps): ReactElement {
     },
     [conversation.submit],
   );
-  useInput((value, key) => {
-    if (!key.ctrl || value.toLowerCase() !== 'c') return;
-    if (conversation.state.status === 'running') conversation.cancel();
-    else exit();
-  });
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text bold>ContextWeftCode M1</Text>
@@ -75,8 +85,14 @@ export function App(props: AppProps): ReactElement {
       {conversation.state.notice ? (
         <Text color={COLORS.notice}>{conversation.state.notice}</Text>
       ) : null}
-      <InputBox value={input} onChange={setInput} onSubmit={submit} />
-      <Text dimColor>Ctrl+O newline · Ctrl+C cancel/exit</Text>
+      {exiting ? (
+        <Text>{summarizeSession(conversation.state.messages)}</Text>
+      ) : (
+        <>
+          <InputBox value={input} onChange={setInput} onSubmit={submit} />
+          <Text dimColor>Ctrl+O newline · Ctrl+C cancel/exit</Text>
+        </>
+      )}
     </Box>
   );
 }

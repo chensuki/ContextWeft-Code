@@ -223,4 +223,90 @@ describe('runAgentTurn', () => {
     expect(result.error?.message).toMatch(/loop/i);
     expect(calls).toBe(4);
   });
+
+  it('honors cancellation before making an LLM request', async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled'));
+    const llmClient: LlmClient = {
+      async *stream() {
+        calls += 1;
+        yield { type: 'text_delta', text: 'unexpected' };
+      },
+    };
+
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'cancel',
+      llmClient,
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: controller.signal,
+    });
+
+    expect(result.status).toBe('cancelled');
+    expect(calls).toBe(0);
+  });
+
+  it('enforces a configurable maximum step count', async () => {
+    const repeated = [
+      { type: 'tool_input_delta', index: 0, toolUseId: 'a', name: 'A', partialJson: '{"value":1}' },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', stopReason: 'tool_use' },
+    ] satisfies readonly LlmStreamEvent[];
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'keep going',
+      llmClient: scriptedClient([repeated, repeated]),
+      toolRegistry: registry([
+        tool('A', async () => ({ content: 'ok', is_error: false, is_recoverable: false })),
+      ]),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+      maxSteps: 2,
+      loopWindow: 5,
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.steps).toBe(2);
+    expect(result.error?.message).toMatch(/maximum/i);
+  });
+
+  it('appends a second turn without mutating the first result history', async () => {
+    const first = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'first',
+      llmClient: scriptedClient([
+        [
+          { type: 'text_delta', text: 'one' },
+          { type: 'content_block_stop', index: 0 },
+        ],
+      ]),
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+    const saved = JSON.stringify(first.messages);
+    const second = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: first.messages,
+      userMessage: 'second',
+      llmClient: scriptedClient([
+        [
+          { type: 'text_delta', text: 'two' },
+          { type: 'content_block_stop', index: 0 },
+        ],
+      ]),
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+
+    expect(JSON.stringify(first.messages)).toBe(saved);
+    expect(JSON.stringify(second.messages)).toContain('first');
+    expect(JSON.stringify(second.messages)).toContain('second');
+  });
 });

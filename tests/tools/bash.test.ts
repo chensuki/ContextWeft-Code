@@ -1,6 +1,9 @@
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ToolContext } from '../../src/core/tool-registry/types.js';
-import { bashTool } from '../../src/tools/bash.js';
+import { bashTool, sanitizedEnvironment } from '../../src/tools/bash.js';
 
 function context(signal = new AbortController().signal): ToolContext {
   return { cwd: process.cwd(), abortSignal: signal };
@@ -49,6 +52,19 @@ describe('Bash', () => {
     }
   });
 
+  it('removes generic and vendor credential names from copied environments', () => {
+    expect(
+      sanitizedEnvironment({
+        LLM_API_KEY: 'one',
+        ANTHROPIC_API_KEY: 'two',
+        ANTHROPIC_AUTH_TOKEN: 'three',
+        SERVICE_SECRET: 'four',
+        USER_PASSWORD: 'five',
+        SAFE_VALUE: 'visible',
+      }),
+    ).toEqual({ SAFE_VALUE: 'visible' });
+  });
+
   it('bounds large output while keeping the head and tail', async () => {
     const result = await bashTool.run(
       { command: nodeCommand("process.stdout.write('HEAD' + 'x'.repeat(1100000) + 'TAIL')") },
@@ -72,5 +88,30 @@ describe('Bash', () => {
       is_recoverable: true,
       metadata: { timedOut: true, cancelled: false },
     });
+  });
+
+  it('cancels the process tree before a child can write a delayed marker', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'contextweft-bash-cancel-'));
+    const marker = join(directory, 'marker.txt');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('cancelled')), 30);
+    try {
+      const script = `setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(marker)},'alive'),500)`;
+      const result = await bashTool.run(
+        { command: nodeCommand(script) },
+        context(controller.signal),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 650));
+
+      expect(result).toMatchObject({
+        is_error: true,
+        is_recoverable: true,
+        metadata: { timedOut: false, cancelled: true },
+      });
+      await expect(access(marker)).rejects.toThrow();
+    } finally {
+      clearTimeout(timer);
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

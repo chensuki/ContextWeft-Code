@@ -36,6 +36,9 @@ modes/_profile.md
 # Generated
 .resolved-prompt-*
 node_modules/
+dist/
+coverage/
+*.log
 bun.lock
 
 # OS

@@ -1,8 +1,9 @@
+import { DEFAULT_MAX_OUTPUT_TOKENS } from './constants.js';
 import { ConfigError } from './errors.js';
 import { resolveProviderProfile } from './providers.js';
 import type { LlmConfig } from './types.js';
 
-export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+export { DEFAULT_MAX_OUTPUT_TOKENS } from './constants.js';
 
 function requiredValue(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();

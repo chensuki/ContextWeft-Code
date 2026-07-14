@@ -37,6 +37,7 @@ describe('mapSdkError', () => {
     expect(rate).toMatchObject({ retryable: true, recoverable: true, requestId: 'req-1' });
     expect(context).toBeInstanceOf(ContextLimitError);
     expect(context.recoverable).toBe(true);
+    expect(context.message).toMatch(/shorten.*new session/i);
   });
 });
 

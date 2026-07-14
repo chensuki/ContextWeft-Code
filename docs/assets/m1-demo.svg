@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" role="img" aria-labelledby="title description">
+  <title id="title">ContextWeftCode M1 terminal demo</title>
+  <description id="description">A representative terminal session showing ReadFile and WriteFile tool calls.</description>
+  <rect width="960" height="430" rx="14" fill="#111827"/>
+  <rect width="960" height="42" rx="14" fill="#1f2937"/>
+  <circle cx="24" cy="21" r="6" fill="#ef4444"/>
+  <circle cx="44" cy="21" r="6" fill="#f59e0b"/>
+  <circle cx="64" cy="21" r="6" fill="#10b981"/>
+  <g font-family="Consolas, Menlo, monospace" font-size="17" fill="#e5e7eb">
+    <text x="24" y="78" font-weight="bold">ContextWeftCode M1</text>
+    <text x="24" y="116" fill="#60a5fa">You</text>
+    <text x="24" y="142">Read README.md and summarize the project.</text>
+    <text x="24" y="180" fill="#9ca3af">🔧 ReadFile({&quot;file_path&quot;:&quot;README.md&quot;})</text>
+    <text x="24" y="218" fill="#34d399">✅ Read README.md</text>
+    <text x="24" y="256">Agent</text>
+    <text x="24" y="282">ContextWeftCode is a TypeScript terminal coding agent...</text>
+    <text x="24" y="320" fill="#60a5fa">You</text>
+    <text x="24" y="346">Create hello.txt containing hello world.</text>
+    <text x="24" y="384" fill="#9ca3af">🔧 WriteFile({&quot;file_path&quot;:&quot;hello.txt&quot;,&quot;content&quot;:&quot;hello world&quot;})</text>
+    <text x="24" y="412" fill="#34d399">✅ Wrote hello.txt</text>
+  </g>
+</svg>

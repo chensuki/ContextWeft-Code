@@ -1,5 +1,5 @@
 import { redactSensitive } from '../../lib/logger.js';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../llm/config.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../llm/constants.js';
 import { LLMError, ProtocolError } from '../../llm/errors.js';
 import type { LlmStreamEvent, TokenUsage } from '../../llm/types.js';
 import { buildRuntimeContext } from '../prompt/index.js';
@@ -209,16 +209,25 @@ function failureResult(
   };
 }
 
+function initialHistory(config: AgentTurnConfig): readonly Message[] {
+  return [
+    ...config.messages,
+    buildRuntimeContext({ cwd: config.cwd, platform: process.platform }),
+    { role: 'user', content: config.userMessage },
+  ];
+}
+
+function asLlmError(error: unknown): LLMError {
+  if (error instanceof LLMError) return error;
+  return new LLMError(error instanceof Error ? error.message : String(error), { cause: error });
+}
+
 /** Runs one user turn from initial request through all model-directed tool steps. */
 export async function runAgentTurn(config: AgentTurnConfig): Promise<AgentTurnResult> {
   const started = Date.now();
   const maxSteps = config.maxSteps ?? 50;
   const loopWindow = config.loopWindow ?? 5;
-  let history: readonly Message[] = [
-    ...config.messages,
-    buildRuntimeContext({ cwd: config.cwd, platform: process.platform }),
-    { role: 'user', content: config.userMessage },
-  ];
+  let history = initialHistory(config);
   let usage: TokenUsage = { input: 0, output: 0 };
   let signatures: readonly string[] = [];
   try {
@@ -259,10 +268,6 @@ export async function runAgentTurn(config: AgentTurnConfig): Promise<AgentTurnRe
     );
   } catch (error) {
     if (config.abortSignal.aborted) return failureResult('cancelled', history, 0, usage, started);
-    const llmError =
-      error instanceof LLMError
-        ? error
-        : new LLMError(error instanceof Error ? error.message : String(error), { cause: error });
-    return failureResult('failed', history, 0, usage, started, llmError);
+    return failureResult('failed', history, 0, usage, started, asLlmError(error));
   }
 }

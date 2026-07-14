@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -56,6 +56,19 @@ describe('ReadFile and WriteFile', () => {
       is_error: true,
       is_recoverable: true,
     });
+  });
+
+  it('cleans its temporary file when an atomic replacement fails', async () => {
+    await mkdir(path.join(root, 'occupied'));
+
+    const result = await writeFileTool.run(
+      { file_path: 'occupied', content: 'must not replace a directory' },
+      context(),
+    );
+
+    expect(result.is_error).toBe(true);
+    expect((await stat(path.join(root, 'occupied'))).isDirectory()).toBe(true);
+    expect(await readdir(root)).toEqual(['occupied']);
   });
 });
 

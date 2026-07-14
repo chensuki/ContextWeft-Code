@@ -3,11 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "tsx src/index.ts",
     "dev:env": "node --env-file=.env --import tsx src/index.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "performance:local": "tsx tests/performance/measure.ts",
     "lint": "biome check .",
     "format": "biome format --write .",
     "typecheck": "tsc --noEmit"
