@@ -132,3 +132,60 @@ export function deactivateMissingSkills(
   }
   return { state: freezeState(keptNames, keptBodies), notices: Object.freeze(notices) };
 }
+
+/**
+ * Mutable, factory-injected holder of the {@link SessionExtensionState}.
+ *
+ * The Skill tools (UseSkill / ReadSkillResource) need to read and mutate the
+ * session active-set during a turn, but the Agent Loop's generic
+ * {@link ToolContext} must stay skill-agnostic. This controller is the narrow
+ * seam between them: {@link createUseSkillTool} and
+ * {@link createReadSkillResourceTool} receive it through their factory closure
+ * rather than through module-level globals or a widened ToolContext.
+ *
+ * Each mutating method replaces the internal state with a new frozen snapshot;
+ * {@link snapshot} always returns the current immutable view, so callers that
+ * capture it (e.g. {@link composeTurnContext}) keep observing the value they
+ * saw even if a later activation changes the controller.
+ */
+export interface SessionExtensionController {
+  /** Returns the current immutable session state (never mutated in place). */
+  snapshot(): SessionExtensionState;
+  /**
+   * Activates a Skill for subsequent turns (SPEC §9.2).
+   *
+   * @throws {Error} when the activation would exceed the count or body limits.
+   *   The controller state is left unchanged on failure.
+   */
+  activate(skill: SkillActivation): void;
+  /** Deactivates a Skill so it no longer contributes to later turns. */
+  disable(name: string): void;
+  /** Replaces the internal state wholesale (used after reload reconciliation). */
+  replace(state: SessionExtensionState): void;
+}
+
+/**
+ * Creates a {@link SessionExtensionController} starting from an empty state.
+ *
+ * The controller holds the only mutable reference; every {@link snapshot} call
+ * hands out the same frozen state object until the next mutation.
+ */
+export function createSessionExtensionController(
+  initial: SessionExtensionState = createSessionExtensionState(),
+): SessionExtensionController {
+  let current = initial;
+  return {
+    snapshot(): SessionExtensionState {
+      return current;
+    },
+    activate(skill: SkillActivation): void {
+      current = activateSkill(current, skill);
+    },
+    disable(name: string): void {
+      current = disableSkill(current, name);
+    },
+    replace(state: SessionExtensionState): void {
+      current = state;
+    },
+  };
+}

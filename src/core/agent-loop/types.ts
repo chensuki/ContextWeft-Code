@@ -15,6 +15,13 @@ export interface AgentTurnConfig {
   readonly loopWindow?: number;
   readonly onEvent?: (event: LlmUiEvent) => void;
   readonly onStep?: (snapshot: AgentStepSnapshot) => void;
+  /**
+   * Internal extension context injected between the runtime context and the
+   * current user message (SPEC §9.3). Every message must be
+   * `visibility: 'internal'`; the TUI never renders them. Omitting the field
+   * keeps the M1 history ordering intact.
+   */
+  readonly extensionContext?: readonly Message[];
 }
 
 export interface SnapshotOpaqueLlmBlock {

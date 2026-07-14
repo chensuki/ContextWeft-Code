@@ -213,6 +213,7 @@ function initialHistory(config: AgentTurnConfig): readonly Message[] {
   return [
     ...config.messages,
     buildRuntimeContext({ cwd: config.cwd, platform: process.platform }),
+    ...(config.extensionContext ?? []),
     { role: 'user', content: config.userMessage },
   ];
 }
