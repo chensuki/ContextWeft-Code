@@ -26,19 +26,37 @@ interface SdkListedTool {
  * Wraps a connection or protocol error with a redacted, leak-free message.
  *
  * Transport/protocol failures must not embed the full response body, headers
- * or environment values (SPEC §13). The SDK's own messages occasionally carry
- * payload excerpts, so we route the `message` through credential redaction and
- * strip any non-Error properties before re-throwing.
+ * or environment values (SPEC §13). The SDK's `StreamableHTTPError` stuffs the
+ * raw response body into `message` (e.g. `Error POSTing to endpoint: {...}`),
+ * so before credential redaction we collapse any HTTP-status error down to its
+ * status code and a generic reason, discarding the body entirely. Other errors
+ * are routed through credential redaction and stripped of non-Error properties.
  */
 export function redactedMcpError(error: unknown): Error {
   if (error instanceof Error) {
-    const message = String(redactSensitive(error.message));
+    const message = redactedErrorMessage(error);
     const safe = new Error(message);
     safe.name = error.name;
     safe.cause = undefined;
     return safe;
   }
   return new Error('MCP client failed');
+}
+
+/**
+ * Builds a leak-free message for one error.
+ *
+ * HTTP-status errors (detected structurally via a numeric `code`) collapse to
+ * `HTTP <status>` so the response body never surfaces; everything else is only
+ * credential-redacted. The SDK never puts secrets in `code`, so this path keeps
+ * both the body and any headers out of logs, statuses and tool results.
+ */
+function redactedErrorMessage(error: Error): string {
+  const code = (error as { readonly code?: unknown }).code;
+  if (typeof code === 'number') {
+    return `MCP HTTP request failed (status ${code})`;
+  }
+  return String(redactSensitive(error.message));
 }
 
 /**

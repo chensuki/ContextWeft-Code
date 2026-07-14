@@ -14,11 +14,14 @@ import type { Tool } from '../../core/tool-registry/types.js';
 import type {
   McpServerConfig,
   StdioMcpServerConfig,
+  StreamableHttpMcpServerConfig,
 } from '../config/types.js';
+import { resolveHeaderTemplates } from '../config/env-template.js';
 import { createMcpTool } from './tool-adapter.js';
 import { McpClient, DEFAULT_CONNECT_TIMEOUT_MS } from './client.js';
 import {
   createStdioTransport,
+  createStreamableHttpTransport,
   terminateProcessTree,
 } from './transports.js';
 import type { McpToolDefinition } from './types.js';
@@ -165,7 +168,7 @@ function buildLocalTools(
  *
  * A first-connect failure moves this server to `error` but must not affect
  * siblings; the caller continues to the next server regardless of the return.
- * Task 12 handles STDIO; the HTTP branch is added in Task 13 at this dispatch.
+ * STDIO is handled by {@link connectStdio}; Streamable HTTP by {@link connectHttp}.
  */
 async function connectOne(
   server: { readonly id: string; readonly config: McpServerConfig },
@@ -176,18 +179,10 @@ async function connectOne(
   if (!config.enabled) {
     return { id, config, state: 'disabled', client: undefined, tools: [], error: undefined, pid: null };
   }
-  if (config.transport !== 'stdio') {
-    return {
-      id,
-      config,
-      state: 'error',
-      client: undefined,
-      tools: [],
-      error: `transport "${config.transport}" is not supported yet`,
-      pid: null,
-    };
+  if (config.transport === 'stdio') {
+    return connectStdio({ id, config }, dependencies, abortSignal);
   }
-  return connectStdio({ id, config }, dependencies, abortSignal);
+  return connectHttp({ id, config }, dependencies, abortSignal);
 }
 
 /** STDIO-specific connect path; isolates failure to one server. */
@@ -211,6 +206,58 @@ async function connectStdio(
     // process tree is force-killed so a half-initialized server cannot linger.
     const pid = built.pid();
     if (pid !== null) terminateProcessTree(pid);
+    await client.close().catch(() => undefined);
+    const message = error instanceof Error ? error.message : 'MCP server failed to connect';
+    return { id, config, state: 'error', client: undefined, tools: [], error: message, pid: null };
+  }
+}
+
+/** Builds the {@link McpClient} for one Streamable HTTP server config. */
+function buildHttpClient(
+  serverId: string,
+  config: StreamableHttpMcpServerConfig,
+  dependencies: McpManagerDependencies,
+  abortSignal: AbortSignal,
+): McpClient {
+  // Expand header templates here, at the transport boundary. The resolved
+  // values are secret: they are passed only to the transport and never stored
+  // on the status, the managed server record or any error (SPEC §6.4, §13).
+  const resolvedHeaders = resolveHeaderTemplates(
+    config.headers ?? {},
+    dependencies.env ?? process.env,
+  );
+  const transport = createStreamableHttpTransport({
+    serverId,
+    config,
+    resolvedHeaders,
+  });
+  return new McpClient({
+    transport,
+    ...(config.connectTimeoutMs !== undefined
+      ? { connectTimeoutMs: config.connectTimeoutMs }
+      : {}),
+    abortSignal,
+  });
+}
+
+/** Streamable HTTP connect path; isolates failure to one server (SPEC §10.4). */
+async function connectHttp(
+  server: { readonly id: string; readonly config: StreamableHttpMcpServerConfig },
+  dependencies: McpManagerDependencies,
+  abortSignal: AbortSignal,
+): Promise<ManagedServer> {
+  const { id, config } = server;
+  const client = buildHttpClient(id, config, dependencies, abortSignal);
+  try {
+    await client.connect();
+    const discovered = await client.listTools();
+    const filtered = filterMcpTools(id, discovered, config.allowTools, config.denyTools);
+    if ('error' in filtered) throw filtered.error;
+    const tools = buildLocalTools(id, filtered.kept, client);
+    return { id, config, state: 'ready', client, tools, error: undefined, pid: null };
+  } catch (error) {
+    // Isolate the failure: close this client only, leave siblings alone. There
+    // is no process tree for HTTP; closing the transport is sufficient cleanup.
     await client.close().catch(() => undefined);
     const message = error instanceof Error ? error.message : 'MCP server failed to connect';
     return { id, config, state: 'error', client: undefined, tools: [], error: message, pid: null };

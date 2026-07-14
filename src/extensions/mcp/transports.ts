@@ -19,10 +19,15 @@
 import { spawn } from 'node:child_process';
 import process from 'node:process';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Logger } from '../../lib/logger.js';
 import { redactSensitive } from '../../lib/logger.js';
-import type { StdioMcpServerConfig } from '../config/types.js';
+import { ExtensionConfigError } from '../errors.js';
+import type {
+  StdioMcpServerConfig,
+  StreamableHttpMcpServerConfig,
+} from '../config/types.js';
 
 /** Names that must never be forwarded to an MCP child process (SPEC §11.5 / §13). */
 const SENSITIVE_ENV_NAME_PATTERN = /(API_KEY|TOKEN|SECRET|PASSWORD)$/iu;
@@ -166,3 +171,103 @@ export function terminateProcessTree(pid: number): void {
 
 /** Generic transport contract produced by this module (Task 13 adds HTTP). */
 export type McpTransport = Transport;
+
+// ---------------------------------------------------------------------------
+// Streamable HTTP (SPEC §10.1, §10.4, §6.5)
+// ---------------------------------------------------------------------------
+
+/** Loopback hostnames permitted over plain HTTP (SPEC §6.5). */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * Validates a Streamable HTTP endpoint URL against the transport security rules
+ * (SPEC §6.5).
+ *
+ * Non-loopback hosts must use HTTPS; `localhost`, `127.0.0.1` and `::1` may use
+ * HTTP. URLs carrying credentials (`user:pass@`) are always rejected, and the
+ * parsed URL is returned so the transport factory never re-parses attacker
+ * influenced input. The URL object itself is the only thing handed to the SDK
+ * transport — query strings and fragments never enter logs, statuses or errors.
+ *
+ * @throws {ExtensionConfigError} when the URL is invalid, carries credentials
+ *   or uses HTTP against a non-loopback host.
+ */
+export function assertHttpEndpointUrl(rawUrl: string): URL {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new ExtensionConfigError({
+      source: 'HTTP endpoint',
+      path: 'url',
+      reason: 'is not a valid URL',
+    });
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new ExtensionConfigError({
+      source: 'HTTP endpoint',
+      path: 'url',
+      reason: 'must not contain credentials',
+    });
+  }
+  const isLoopback = LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+  if (url.protocol !== 'https:' && !isLoopback) {
+    throw new ExtensionConfigError({
+      source: 'HTTP endpoint',
+      path: 'url',
+      reason: 'non-loopback hosts must use HTTPS',
+    });
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ExtensionConfigError({
+      source: 'HTTP endpoint',
+      path: 'url',
+      reason: 'must use the http or https scheme',
+    });
+  }
+  return url;
+}
+
+/** Input handed to the Streamable HTTP transport factory. */
+export interface StreamableHttpTransportInput {
+  /** Validated MCP server id (used for logging/redaction only). */
+  readonly serverId: string;
+  /** Resolved Streamable HTTP server configuration. */
+  readonly config: StreamableHttpMcpServerConfig;
+  /**
+   * Headers already expanded by {@link resolveHeaderTemplates}. These values
+   * are secret: they are placed only on the transport `requestInit` and must
+   * never be logged, stored in status or echoed in errors (SPEC §6.4, §13).
+   */
+  readonly resolvedHeaders: Readonly<Record<string, string>>;
+}
+
+/**
+ * Builds a {@link StreamableHTTPClientTransport} for one MCP server (SPEC §10.1,
+ * §10.4).
+ *
+ * The URL is re-validated here (defense in depth: the loader also checks it) so
+ * the transport only ever receives a loopback-or-HTTPS endpoint. The expanded
+ * Authorization headers are attached to `requestInit` and travel with the
+ * transport; they are deliberately not copied onto any status or error path, so
+ * a connection failure surfaces a redacted message free of header values.
+ */
+export function createStreamableHttpTransport(
+  input: StreamableHttpTransportInput,
+): Transport {
+  const url = assertHttpEndpointUrl(input.config.url);
+  // `requestInit` is the SDK-supported hook for static headers on every request.
+  // We freeze the headers object so later mutation of caller-owned state cannot
+  // reach the live transport. These values are secret: they live only on the
+  // transport and never appear in status, error or log output (SPEC §6.4, §13).
+  const headers: Record<string, string> = { ...input.resolvedHeaders };
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: Object.freeze(headers) },
+  });
+  // The SDK declares `sessionId?: string` on `Transport` but the HTTP transport
+  // exposes `get sessionId(): string | undefined`; under `exactOptionalPropertyTypes`
+  // those are incompatible even though the class implements the interface at
+  // runtime. Widening to `Transport` at this single boundary keeps the manager
+  // free of casts and matches how STDIO is already handed to the client.
+  return transport as unknown as Transport;
+}
