@@ -2,7 +2,7 @@
 
 > 里程碑：M2（Extension Runtime）
 >
-> 状态：设计评审完成，等待书面 Spec 复核
+> 状态：已确认，实施计划已编写
 >
 > 修订日期：2026-07-14
 >
@@ -112,7 +112,7 @@ ExtensionRuntime
 
 - Agent Loop 不导入 MCP SDK、YAML 或文件监听实现。
 - Agent Loop 只接收本 Turn 的 `ToolRegistryView`、稳定 system prompt 和 internal context。
-- `ToolRegistry.execute` 仍是本地与 MCP 工具的唯一执行入口。
+- `ToolRegistryView.execute` 是本地与 MCP 工具的唯一执行入口。
 - `ExtensionRuntime` 只协调加载、generation、reload 和关闭，不包含各扩展模块的业务实现。
 - 四个扩展模块互不直接读写对方内部状态，通过只读 generation snapshot 协作。
 - 不定义尚无消费者的通用 `Plugin` / `ExtensionProvider` 接口。
@@ -172,13 +172,19 @@ export interface Runtime {
   close(): Promise<void>;
 }
 
-export async function createRuntime(
-  env?: NodeJS.ProcessEnv,
-  logger?: Logger,
-): Promise<Runtime>;
+export interface CreateRuntimeOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly logger?: Logger;
+  readonly cwd?: string;
+  readonly homeDir?: string;
+}
+
+export async function createRuntime(options?: CreateRuntimeOptions): Promise<Runtime>;
 ```
 
-CLI 入口只负责 `await createRuntime()`、渲染 TUI、处理顶层错误和调用 `runtime.close()`。
+生产入口省略 options，使用 `process.env`、`process.cwd()` 和 `os.homedir()`。测试通过显式 options
+隔离临时工作区和用户目录，不修改全局 cwd/HOME。CLI 入口只负责 `await createRuntime()`、渲染
+TUI、处理顶层错误和调用 `runtime.close()`。
 
 ### 5.2 Runtime generation
 

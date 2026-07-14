@@ -9,9 +9,10 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 
 ## 2. 当前阶段
 
-**M1 MVP** — 跑通最小闭环:用户能在终端对话式调用 LLM,让 LLM 调用 6 个内置工具读写文件。
+**M2 Extension Runtime** — 在 M1 闭环上增加 Slash Command、`SKILL.md`、MCP Client
+(STDIO + Streamable HTTP)和安全 Hook;当前处于实施计划已确认、尚未写生产代码的状态。
 
-详细范围:`docs/M1/SPEC.md` · 任务拆分:`docs/M1/TASKS.md` · 验收清单:`docs/M1/CHECKLIST.md`
+详细范围:`docs/M2/SPEC.md` · 任务拆分:`docs/M2/TASKS.md` · 验收清单:`docs/M2/CHECKLIST.md`
 
 完整 SRS:`docs/ContextWeftCode-need.md`
 
@@ -86,7 +87,7 @@ ContextWeftCode/
 - biome lint 把 `noConsole` 和 `noExplicitAny` 设为 `error`:**禁止裸 `console.*`**(必须走 `src/lib/logger.ts`),**禁止 `any`**(用 `unknown` + 类型守卫)。
 - 格式:2 空格缩进、行宽 100、单引号、必须分号(biome `format` 已锁定,不要手调)。
 
-### M1 工程边界
+### M1 已建立的工程边界(M2 继续遵守)
 
 - system prompt 只放稳定规则;cwd / platform 等动态事实必须放 runtime context message
 - 工具 schema 只通过 Function Calling tools 参数提交,禁止复制进 prompt
@@ -153,6 +154,9 @@ pnpm performance:local        # runtime 装配 P95;加 `-- --real-api` 才打真
 - M1 MVP 规格: `docs/M1/SPEC.md`
 - M1 任务拆分: `docs/M1/TASKS.md`
 - M1 验收清单: `docs/M1/CHECKLIST.md`
+- M2 扩展运行时规格: `docs/M2/SPEC.md`
+- M2 任务拆分: `docs/M2/TASKS.md`
+- M2 验收清单: `docs/M2/CHECKLIST.md`
 
 ## 11. 架构边界(改代码前必读)
 
