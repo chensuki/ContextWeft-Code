@@ -166,7 +166,7 @@ describe('parseExtensionConfig', () => {
 
   it.each([
     [{ schemaVersion: 2 }, 'schemaVersion'],
-    [{ schemaVersion: 1, extra: true }, 'extra'],
+    [{ schemaVersion: 1, extra: true }, '\\$'],
     [
       {
         schemaVersion: 1,

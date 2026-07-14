@@ -9,20 +9,14 @@ const ENV_TEMPLATE_PATTERN = /\$\{[A-Z][A-Z0-9_]*\}/gu;
 const EXACT_ENV_TEMPLATE_PATTERN = /^\$\{[A-Z][A-Z0-9_]*\}$/u;
 const SENSITIVE_ENV_KEY_PATTERN = /(API_KEY|TOKEN|SECRET|PASSWORD)$/iu;
 const MAX_TIMEOUT_MS = 120_000;
+const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const idSchema = z.string().regex(ID_PATTERN, 'must be a lowercase extension identifier');
 const nonEmptyString = z.string().refine((value) => value.trim().length > 0, 'must be non-empty');
 const timeoutSchema = z.number().int().positive().max(MAX_TIMEOUT_MS);
 const toolFilterSchema = z.array(nonEmptyString);
-const envSchema = z
-  .record(
-    z.string().regex(ENV_KEY_PATTERN, 'must be a valid environment variable name'),
-    z.string(),
-  )
-  .superRefine(validateProcessEnvRecord);
-const headerSchema = z
-  .record(z.string().regex(HEADER_NAME_PATTERN, 'must be a valid HTTP header name'), z.string())
-  .superRefine(validateHeaderRecord);
+const envSchema = z.record(z.string(), z.string()).superRefine(validateProcessEnvRecord);
+const headerSchema = z.record(z.string(), z.string()).superRefine(validateHeaderRecord);
 
 function noLineBreak(value: string): boolean {
   return !/[\r\n]/u.test(value);
@@ -43,8 +37,37 @@ function sensitiveHeaderName(name: string): boolean {
   );
 }
 
+/** Iterates own enumerable entries, rejecting prototype-polluting meta keys. */
+function safeOwnEntries(
+  record: Record<string, string>,
+  context: z.RefinementCtx,
+  pathLabel: string,
+): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  for (const [name, value] of Object.entries(record)) {
+    if (PROTOTYPE_KEYS.has(name)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [pathLabel],
+        message: 'must not use a prototype meta key',
+      });
+      continue;
+    }
+    entries.push([name, value]);
+  }
+  return entries;
+}
+
 function validateHeaderRecord(headers: Record<string, string>, context: z.RefinementCtx): void {
-  for (const [name, value] of Object.entries(headers)) {
+  for (const [name, value] of safeOwnEntries(headers, context, 'headers')) {
+    if (!HEADER_NAME_PATTERN.test(name)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['headers'],
+        message: 'must use a valid HTTP header name',
+      });
+      continue;
+    }
     const hasTemplate = /\$\{[A-Z][A-Z0-9_]*\}/u.test(value);
     if (!noLineBreak(value) && noLineBreak(name)) {
       context.addIssue({
@@ -63,7 +86,15 @@ function validateHeaderRecord(headers: Record<string, string>, context: z.Refine
 }
 
 function validateProcessEnvRecord(values: Record<string, string>, context: z.RefinementCtx): void {
-  for (const [name, value] of Object.entries(values)) {
+  for (const [name, value] of safeOwnEntries(values, context, 'env')) {
+    if (!ENV_KEY_PATTERN.test(name)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['env'],
+        message: 'must use a valid environment variable name',
+      });
+      continue;
+    }
     const sensitiveValueIsSafe =
       !SENSITIVE_ENV_KEY_PATTERN.test(name) || EXACT_ENV_TEMPLATE_PATTERN.test(value);
     if (!validTemplateSyntax(value) || !sensitiveValueIsSafe) {
@@ -128,17 +159,32 @@ const hookSchema = z
     timeoutMs: timeoutSchema.optional(),
   })
   .strict();
-const hookRecordSchema = z.record(idSchema, hookSchema).default({});
+
+/** Rejects record keys that are not lowercase identifiers, using a fixed path. */
+function validateIdRecordKeys<T>(record: Readonly<Record<string, T>>, context: z.RefinementCtx): void {
+  for (const key of Object.keys(record)) {
+    if (PROTOTYPE_KEYS.has(key) || !ID_PATTERN.test(key)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: 'must use a lowercase extension identifier as a record key',
+      });
+    }
+  }
+}
+
+const hookRecordSchema = z
+  .record(z.string(), hookSchema)
+  .superRefine(validateIdRecordKeys)
+  .default({});
 
 const extensionConfigSchema = z
   .object({
     schemaVersion: z.literal(1),
     allowCommandOverrides: z.array(idSchema).default([]),
     mcpServers: z
-      .record(
-        idSchema,
-        z.discriminatedUnion('transport', [stdioServerSchema, streamableHttpServerSchema]),
-      )
+      .record(z.string(), z.discriminatedUnion('transport', [stdioServerSchema, streamableHttpServerSchema]))
+      .superRefine(validateIdRecordKeys)
       .default({}),
     hooks: z
       .object({
@@ -152,14 +198,27 @@ const extensionConfigSchema = z
   })
   .strict();
 
+/** Redacts path segments that could carry secrets, CR/LF, or injection payloads. */
+function redactPathSegment(segment: unknown): string {
+  if (typeof segment !== 'string') return '<invalid-key>';
+  // Allow only conservative identifier-like or HTTP-token characters, no control chars.
+  if (segment.length > 64) return '<invalid-key>';
+  if (/[\r\n\0]/u.test(segment)) return '<invalid-key>';
+  if (!/^[A-Za-z0-9_\-.]+$/u.test(segment)) return '<invalid-key>';
+  return segment;
+}
+
 function issuePath(issue: z.ZodIssue): string {
-  return issue.path.length === 0 ? '$' : issue.path.join('.');
+  if (issue.path.length === 0) return '$';
+  return issue.path.map(redactPathSegment).join('.');
 }
 
 function issueReason(issue: z.ZodIssue): string {
   if (issue.code === z.ZodIssueCode.unrecognized_keys) {
-    return `contains unknown field ${issue.keys.join(', ')}`;
+    return 'contains an unknown field';
   }
+  // Custom issues produced by superRefine carry a static message that never
+  // embeds the raw key; zod's built-in regex messages are also key-free.
   return issue.message;
 }
 
