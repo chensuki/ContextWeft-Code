@@ -11,6 +11,13 @@ export interface ToolInputValidator {
   parse(input: unknown): ToolValidationResult;
 }
 
+class InvalidToolJsonSchemaError extends Error {
+  constructor() {
+    super('Invalid tool JSON Schema');
+    this.name = 'InvalidToolJsonSchemaError';
+  }
+}
+
 function ajvErrorMessage(errors: readonly ErrorObject[] | null | undefined): string {
   if (!errors || errors.length === 0) return 'input: validation failed';
   return errors
@@ -24,6 +31,14 @@ function anonymousLocation(depth: number): string {
 
 function jsonPointerDepth(instancePath: string): number {
   return instancePath === '' ? 0 : instancePath.split('/').length - 1;
+}
+
+function compileAjvSchema(schema: Readonly<Record<string, unknown>>) {
+  try {
+    return new Ajv2020({ allErrors: true }).compile(schema);
+  } catch {
+    throw new InvalidToolJsonSchemaError();
+  }
 }
 
 /** Adapts a Zod schema to the SDK-independent tool input validator contract. */
@@ -45,7 +60,7 @@ export function createZodValidator(schema: z.ZodTypeAny): ToolInputValidator {
 
 /** Compiles a JSON Schema with the 2020-12 dialect for dynamic tool validation. */
 export function createAjvValidator(schema: Readonly<Record<string, unknown>>): ToolInputValidator {
-  const validate = new Ajv2020({ allErrors: true }).compile(schema);
+  const validate = compileAjvSchema(schema);
   return {
     jsonSchema: schema,
     parse(input) {
