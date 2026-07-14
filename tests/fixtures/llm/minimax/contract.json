@@ -1,43 +1,474 @@
-[
-  {
-    "type": "message_start",
-    "message": {
-      "usage": {
-        "input_tokens": 4,
-        "output_tokens": 0,
-        "cache_read_input_tokens": 0,
-        "cache_creation_input_tokens": 0
+{
+  "provider": "minimax",
+  "cases": [
+    {
+      "name": "text",
+      "description": "A plain text assistant turn with usage and a stop reason.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 10,
+              "output_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "cache_creation_input_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "Hello"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 3
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "single-tool",
+      "description": "One tool_use block followed by a tool_use stop reason.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 8,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "tool_use",
+            "id": "tool-1",
+            "name": "ReadFile",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "{\"file_path\":\"README.md\"}"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 5
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "multi-tool",
+      "description": "Two tool_use blocks in one response, to be executed concurrently.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 12,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "tool_use",
+            "id": "tool-a",
+            "name": "ReadFile",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "{\"file_path\":\"a.txt\"}"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1,
+          "content_block": {
+            "type": "tool_use",
+            "id": "tool-b",
+            "name": "Glob",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "{\"pattern\":\"**\\/*.ts\"}"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 9
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "fragmented-args",
+      "description": "Tool input JSON split across multiple input_json_delta chunks.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 6,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "tool_use",
+            "id": "tool-frag",
+            "name": "WriteFile",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "{\"file_"
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "path\":\"out.txt\",\"con"
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "input_json_delta",
+            "partial_json": "tent\":\"hi\"}"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 4
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "multi-round-tool-result",
+      "description": "Text answer after a tool_result was fed back (text-only second turn).",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 20,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "The file contains 3 lines."
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 7
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "opaque-round-trip",
+      "description": "A thinking block that must round-trip as opaque without being shown.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 15,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "thinking",
+            "thinking": "",
+            "signature": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "thinking_delta",
+            "thinking": "hidden reasoning"
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "signature_delta",
+            "signature": "sig-value"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": {
+            "type": "text_delta",
+            "text": "Done."
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 2
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "stop-usage-requestId",
+      "description": "Usage with cache statistics and a max_tokens stop reason.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 100,
+              "output_tokens": 0,
+              "cache_read_input_tokens": 40,
+              "cache_creation_input_tokens": 12
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "partial"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "max_tokens"
+          },
+          "usage": {
+            "input_tokens": null,
+            "output_tokens": 8
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    },
+    {
+      "name": "error-auth",
+      "description": "Authentication failure surfaced as a thrown SDK error with status 401.",
+      "events": [],
+      "thrown": {
+        "status": 401,
+        "message": "invalid x-api-key",
+        "request_id": "req-auth-mm-1"
       }
+    },
+    {
+      "name": "error-rate",
+      "description": "Rate limit with a Retry-After header.",
+      "events": [],
+      "thrown": {
+        "status": 429,
+        "message": "rate limited",
+        "request_id": "req-rate-mm-1",
+        "headers": {
+          "retry-after": "2"
+        }
+      }
+    },
+    {
+      "name": "error-context",
+      "description": "Context limit exceeded surfaced as a 400 with a token-limit message.",
+      "events": [],
+      "thrown": {
+        "status": 400,
+        "message": "context length too many tokens",
+        "request_id": "req-ctx-mm-1"
+      }
+    },
+    {
+      "name": "error-protocol",
+      "description": "An unknown content block type that must become a ProtocolError.",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "future_block",
+            "value": "unknown"
+          }
+        }
+      ]
     }
-  },
-  { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } },
-  {
-    "type": "content_block_delta",
-    "index": 0,
-    "delta": { "type": "text_delta", "text": "fixture response" }
-  },
-  { "type": "content_block_stop", "index": 0 },
-  {
-    "type": "content_block_start",
-    "index": 1,
-    "content_block": { "type": "tool_use", "id": "fixture-tool", "name": "ReadFile", "input": {} }
-  },
-  {
-    "type": "content_block_delta",
-    "index": 1,
-    "delta": { "type": "input_json_delta", "partial_json": "{\"file_path\":\"README.md\"}" }
-  },
-  { "type": "content_block_stop", "index": 1 },
-  {
-    "type": "content_block_start",
-    "index": 2,
-    "content_block": { "type": "redacted_thinking", "data": "fixture-placeholder" }
-  },
-  { "type": "content_block_stop", "index": 2 },
-  {
-    "type": "message_delta",
-    "delta": { "stop_reason": "tool_use" },
-    "usage": { "input_tokens": null, "output_tokens": 6 }
-  },
-  { "type": "message_stop" }
-]
+  ]
+}

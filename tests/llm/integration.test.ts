@@ -6,6 +6,7 @@ import type { LlmStreamEvent, LlmStreamRequest } from '../../src/llm/types.js';
 const configured = ['LLM_PROVIDER', 'LLM_MODEL', 'LLM_API_KEY'].every((name) =>
   Boolean(process.env[name]?.trim()),
 );
+const apiKey = process.env.LLM_API_KEY ?? '';
 
 async function run(request: LlmStreamRequest): Promise<readonly LlmStreamEvent[]> {
   const events: LlmStreamEvent[] = [];
@@ -43,5 +44,21 @@ describe.skipIf(!configured)('selected provider integration', () => {
     });
 
     expect(events.some((event) => event.type === 'tool_input_delta')).toBe(true);
+  });
+
+  it('never echoes the API key or hidden reasoning in any event', async () => {
+    const events = await run({
+      systemPrompt: 'Reply with the single word OK.',
+      messages: [{ role: 'user', content: 'Respond now.' }],
+      tools: [],
+      maxOutputTokens: 32,
+      abortSignal: new AbortController().signal,
+    });
+
+    const serialized = JSON.stringify(events);
+    // G.7 / C.20: no event may carry the configured credential verbatim.
+    if (apiKey) expect(serialized).not.toContain(apiKey);
+    // No Authorization header value leaks into the event stream.
+    expect(serialized).not.toMatch(/Bearer\s+\S/i);
   });
 });

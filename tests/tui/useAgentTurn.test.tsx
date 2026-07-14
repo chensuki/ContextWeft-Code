@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { Text } from 'ink';
+import { render } from 'ink-testing-library';
+import { useEffect } from 'react';
+import { describe, expect, it } from 'vitest';
+import { reduceUiEvent, useAgentTurn } from '../../src/tui/hooks/useAgentTurn.js';
+import type { LlmUiEvent } from '../../src/llm/types.js';
+import type { AgentUiState } from '../../src/tui/hooks/useAgentTurn.js';
+
+const EMPTY: AgentUiState = { text: '', toolCalls: [] };
+
+describe('reduceUiEvent (pure reducer)', () => {
+  it('accumulates text deltas in order', () => {
+    let state = EMPTY;
+    for (const text of ['Hel', 'lo', ' world']) {
+      const event: LlmUiEvent = { type: 'text_delta', text };
+      state = reduceUiEvent(state, event);
+    }
+    expect(state.text).toBe('Hello world');
+  });
+
+  it('records each distinct tool call once by id', () => {
+    let state = EMPTY;
+    const delta: LlmUiEvent = {
+      type: 'tool_input_delta',
+      index: 1,
+      toolUseId: 'tool-1',
+      name: 'ReadFile',
+      partialJson: '{"file_path":"a"}',
+    };
+    state = reduceUiEvent(state, delta);
+    state = reduceUiEvent(state, delta); // duplicate id → ignored
+    state = reduceUiEvent(state, { ...delta, toolUseId: 'tool-2', name: 'Glob' });
+    expect(state.toolCalls).toEqual([
+      { id: 'tool-1', name: 'ReadFile' },
+      { id: 'tool-2', name: 'Glob' },
+    ]);
+  });
+
+  it('ignores non-text, non-tool events without changing state', () => {
+    const before = { ...EMPTY, text: 'kept' };
+    const after = reduceUiEvent(before, { type: 'message_stop', stopReason: 'end_turn' });
+    expect(after).toBe(before);
+  });
+});
+
+/**
+ * The hook bridges async stream events to batched React state. ink-testing-library
+ * exposes state only through rendered output, so a host component forwards events
+ * and prints text/tool names. This verifies the live hook, not just the reducer.
+ */
+function StreamHost(props: { readonly events: readonly LlmUiEvent[] }) {
+  const agent = useAgentTurn();
+  // Host intentionally fires the scripted events exactly once on mount.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: test harness fires once
+  useEffect(() => {
+    const id = setTimeout(() => {
+      for (const event of props.events) agent.onEvent(event);
+    }, 0);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <Text>
+      {agent.state.text}|{agent.state.toolCalls.map((t) => t.name).join(',')}
+    </Text>
+  );
+}
+
+describe('useAgentTurn (live hook via host render)', () => {
+  it('batches multiple text deltas into one accumulated text', async () => {
+    const events: LlmUiEvent[] = [
+      { type: 'text_delta', text: 'Hel' },
+      { type: 'text_delta', text: 'lo' },
+      { type: 'text_delta', text: '!' },
+    ];
+    const { lastFrame } = render(<StreamHost events={events} />);
+    // Allow the setTimeout(0) dispatch + the queueMicrotask flush to settle.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lastFrame()).toBe('Hello!|');
+  });
+
+  it('reflects deduplicated tool calls in rendered output', async () => {
+    const events: LlmUiEvent[] = [
+      { type: 'tool_input_delta', index: 0, toolUseId: 'a', name: 'ReadFile', partialJson: '{}' },
+      { type: 'tool_input_delta', index: 0, toolUseId: 'a', name: 'ReadFile', partialJson: '{}' },
+      { type: 'tool_input_delta', index: 1, toolUseId: 'b', name: 'Glob', partialJson: '{}' },
+    ];
+    const { lastFrame } = render(<StreamHost events={events} />);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lastFrame()).toBe('|ReadFile,Glob');
+  });
+});

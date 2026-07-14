@@ -28,7 +28,7 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 | Schema / JSON Schema | `zod` + `zod-to-json-schema` |
 | 文件匹配 | `fast-glob` |
 | 子进程 | `node:child_process` |
-| 测试 | `vitest` + `@vitest/coverage-v8` |
+| 测试 | `vitest` + `@vitest/coverage-v8`;TUI 组件测试用 `ink-testing-library` + `jsdom`(`.tsx` 测试文件顶部用 `// @vitest-environment jsdom`) |
 | Linter / Formatter | `biome`(一套搞定) |
 | 开发态执行 | `tsx` |
 | 打包 | `esbuild`(后期引入) |
@@ -120,8 +120,10 @@ ContextWeftCode/
 ```bash
 pnpm install                  # 安装依赖
 pnpm dev                      # 启动 TUI(开发态)
-pnpm test                     # 跑测试
+pnpm dev:env                  # 启动 TUI 并从 .env 注入(node --env-file)
+pnpm test                     # vitest run(离线,skip 真实 API)
 pnpm test:coverage            # 覆盖率报告
+pnpm test:integration         # 用 .env 注入密钥跑真实 API 集成(产生费用)
 pnpm lint                     # biome lint
 pnpm format                   # biome format
 pnpm typecheck                # tsc --noEmit

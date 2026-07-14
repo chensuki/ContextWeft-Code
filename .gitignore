@@ -58,3 +58,4 @@ package-lock.json
 .omc
 .spec-workflow
 .worktrees/
+_archive/
