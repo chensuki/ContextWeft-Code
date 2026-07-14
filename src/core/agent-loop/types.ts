@@ -1,6 +1,6 @@
 import type { LLMError } from '../../llm/errors.js';
 import type { LlmClient, LlmUiEvent, TokenUsage } from '../../llm/types.js';
-import type { ToolRegistry } from '../tool-registry/index.js';
+import type { ToolRegistryView } from '../tool-registry/index.js';
 import type { ContentBlock, Message, OpaqueLlmBlock, Role } from '../types.js';
 
 export interface AgentTurnConfig {
@@ -8,7 +8,7 @@ export interface AgentTurnConfig {
   readonly messages: readonly Message[];
   readonly userMessage: string;
   readonly llmClient: LlmClient;
-  readonly toolRegistry: ToolRegistry;
+  readonly toolRegistry: ToolRegistryView;
   readonly cwd: string;
   readonly abortSignal: AbortSignal;
   readonly maxSteps?: number;

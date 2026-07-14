@@ -1,5 +1,5 @@
 import { buildSystemPrompt } from './core/prompt/index.js';
-import { ToolRegistry } from './core/tool-registry/index.js';
+import { ToolRegistryBuilder, type ToolRegistryView } from './core/tool-registry/index.js';
 import type { Logger, LogLevel } from './lib/logger.js';
 import { createLogger } from './lib/logger.js';
 import { loadLlmConfig } from './llm/config.js';
@@ -7,12 +7,12 @@ import { ConfigError } from './llm/errors.js';
 import { createLlmClient } from './llm/factory.js';
 import type { LlmClient, LlmConfig } from './llm/types.js';
 import { createPermissionChecker } from './permissions/index.js';
-import { BUILTIN_TOOLS, registerBuiltinTools } from './tools/index.js';
+import { registerBuiltinTools } from './tools/index.js';
 
 export interface M1Runtime {
   readonly config: LlmConfig;
   readonly llmClient: LlmClient;
-  readonly toolRegistry: ToolRegistry;
+  readonly toolRegistry: ToolRegistryView;
   readonly systemPrompt: string;
 }
 
@@ -36,9 +36,9 @@ export function createM1Runtime(
   logger: Logger = createLogger({ level: resolveLogLevel(env.LOG_LEVEL) }),
 ): M1Runtime {
   const config = loadLlmConfig(env);
-  const toolNames = BUILTIN_TOOLS.map((tool) => tool.spec.name);
-  const toolRegistry = new ToolRegistry({ checkPermission: createPermissionChecker(toolNames) });
-  registerBuiltinTools(toolRegistry);
+  const builder = new ToolRegistryBuilder({ checkPermission: createPermissionChecker() });
+  registerBuiltinTools(builder);
+  const toolRegistry = builder.build();
   return {
     config,
     llmClient: createLlmClient(config, logger),

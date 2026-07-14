@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { createM1Runtime } from '../../src/bootstrap.js';
 import { runAgentTurn } from '../../src/core/agent-loop/loop.js';
-import { ToolRegistry } from '../../src/core/tool-registry/index.js';
+import { ToolRegistryBuilder } from '../../src/core/tool-registry/index.js';
 import type { LlmClient } from '../../src/llm/types.js';
 
 const WARMUP_RUNS = 5;
@@ -52,7 +52,9 @@ function textClient(): LlmClient {
 }
 
 async function localLoop(): Promise<void> {
-  const registry = new ToolRegistry({ checkPermission: () => ({ allowed: true }) });
+  const registry = new ToolRegistryBuilder({
+    checkPermission: () => ({ allowed: true }),
+  }).build();
   const result = await runAgentTurn({
     llmClient: textClient(),
     toolRegistry: registry,

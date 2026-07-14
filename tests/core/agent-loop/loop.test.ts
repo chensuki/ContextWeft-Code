@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { runAgentTurn } from '../../../src/core/agent-loop/loop.js';
-import { ToolRegistry } from '../../../src/core/tool-registry/index.js';
+import {
+  ToolRegistryBuilder,
+  type ToolRegistryView,
+} from '../../../src/core/tool-registry/index.js';
 import type { Tool } from '../../../src/core/tool-registry/types.js';
 import { createZodValidator } from '../../../src/core/tool-registry/validator.js';
 import type { Message } from '../../../src/core/types.js';
@@ -19,10 +22,10 @@ function scriptedClient(scripts: readonly (readonly LlmStreamEvent[])[]): LlmCli
   };
 }
 
-function registry(tools: readonly Tool[] = []): ToolRegistry {
-  const value = new ToolRegistry({ checkPermission: () => ({ allowed: true }) });
-  for (const tool of tools) value.register(tool);
-  return value;
+function registry(tools: readonly Tool[] = []): ToolRegistryView {
+  const builder = new ToolRegistryBuilder({ checkPermission: () => ({ allowed: true }) });
+  for (const tool of tools) builder.add(tool);
+  return builder.build();
 }
 
 function tool(name: string, run: Tool['run']): Tool {

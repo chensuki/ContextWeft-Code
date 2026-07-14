@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ToolRegistry } from '../../src/core/tool-registry/index.js';
+import { ToolRegistryBuilder } from '../../src/core/tool-registry/index.js';
 import type { Message } from '../../src/core/types.js';
 import { appendMultiline } from '../../src/tui/components/InputBox.js';
 import { MessageView } from '../../src/tui/components/Message.js';
@@ -23,7 +23,9 @@ describe('conversation state', () => {
           yield { type: 'content_block_stop', index: 0 } as const;
         },
       },
-      toolRegistry: new ToolRegistry({ checkPermission: () => ({ allowed: true }) }),
+      toolRegistry: new ToolRegistryBuilder({
+        checkPermission: () => ({ allowed: true }),
+      }).build(),
       systemPrompt: 'system',
       cwd: process.cwd(),
     };

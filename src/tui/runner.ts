@@ -1,11 +1,11 @@
 import { runAgentTurn } from '../core/agent-loop/loop.js';
-import type { ToolRegistry } from '../core/tool-registry/index.js';
+import type { ToolRegistryView } from '../core/tool-registry/index.js';
 import type { LlmClient, LlmUiEvent } from '../llm/types.js';
 import type { ConversationRunner } from './hooks/useConversation.js';
 
 export interface AgentRunnerDependencies {
   readonly llmClient: LlmClient;
-  readonly toolRegistry: ToolRegistry;
+  readonly toolRegistry: ToolRegistryView;
   readonly systemPrompt: string;
   readonly cwd: string;
 }

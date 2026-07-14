@@ -26,15 +26,15 @@ describe('P3 Bash audit', () => {
 });
 
 describe('combined permission checker', () => {
-  const check = createPermissionChecker(['ReadFile', 'Bash']);
+  const check = createPermissionChecker();
 
-  it('rejects an unregistered tool through P1', () => {
+  it('allows non-Bash tools because snapshot membership owns P1', () => {
     expect(
       check('Unknown', {}, { cwd: process.cwd(), abortSignal: new AbortController().signal }),
-    ).toEqual({ allowed: false, reason: 'Permission denied: tool not registered' });
+    ).toEqual({ allowed: true });
   });
 
-  it('runs P3 only for registered Bash calls', () => {
+  it('runs P3 only for Bash calls', () => {
     expect(
       check(
         'Bash',
