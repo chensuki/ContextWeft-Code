@@ -25,8 +25,33 @@ class DuplicateToolError extends Error {
   }
 }
 
+type OutputParseResult =
+  | { readonly success: true; readonly data: unknown }
+  | { readonly success: false };
+
+interface SnapshotToolEntry {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly parseInput: Tool['spec']['input']['parse'];
+  readonly run: Tool['run'];
+  readonly parseOutput: (result: unknown) => OutputParseResult;
+}
+
+function snapshotTool(tool: Tool): SnapshotToolEntry {
+  const { name, description, input, outputSchema } = tool.spec;
+  return {
+    name,
+    description,
+    inputSchema: structuredClone(input.jsonSchema),
+    parseInput: input.parse,
+    run: tool.run,
+    parseOutput: outputSchema.safeParse.bind(outputSchema),
+  };
+}
+
 async function runWithDeadline(
-  tool: Tool,
+  run: Tool['run'],
   input: unknown,
   context: ToolContext,
   timeoutMs: number,
@@ -47,7 +72,7 @@ async function runWithDeadline(
   });
   try {
     return await Promise.race([
-      tool.run(input, { cwd: context.cwd, abortSignal: controller.signal }),
+      run(input, { cwd: context.cwd, abortSignal: controller.signal }),
       aborted,
     ]);
   } catch (error) {
@@ -66,20 +91,26 @@ export interface ToolRegistryView {
 }
 
 class SnapshotToolRegistryView implements ToolRegistryView {
-  readonly #tools: ReadonlyMap<string, Tool>;
-  readonly #config: ToolRegistryConfig;
+  readonly #tools: ReadonlyMap<string, SnapshotToolEntry>;
+  readonly #checkPermission: ToolRegistryConfig['checkPermission'];
+  readonly #timeoutMs: number;
 
-  constructor(tools: ReadonlyMap<string, Tool>, config: ToolRegistryConfig) {
+  constructor(
+    tools: ReadonlyMap<string, SnapshotToolEntry>,
+    checkPermission: ToolRegistryConfig['checkPermission'],
+    timeoutMs: number,
+  ) {
     this.#tools = tools;
-    this.#config = config;
+    this.#checkPermission = checkPermission;
+    this.#timeoutMs = timeoutMs;
   }
 
   /** Returns SDK-independent Function Calling definitions. */
   getSchemas(): readonly LlmToolDefinition[] {
-    return [...this.#tools.values()].map(({ spec }) => ({
-      name: spec.name,
-      description: spec.description,
-      inputSchema: structuredClone(spec.input.jsonSchema),
+    return [...this.#tools.values()].map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: structuredClone(tool.inputSchema),
     }));
   }
 
@@ -87,19 +118,14 @@ class SnapshotToolRegistryView implements ToolRegistryView {
   async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
     const tool = this.#tools.get(name);
     if (!tool) return errorResult(`Permission denied: tool not registered: ${name}`, false);
-    const parsedInput = tool.spec.input.parse(input);
+    const parsedInput = tool.parseInput(input);
     if (!parsedInput.success) {
       return errorResult(`Invalid tool input: ${parsedInput.message}`, true);
     }
-    const permission = this.#config.checkPermission(name, parsedInput.data, context);
+    const permission = this.#checkPermission(name, parsedInput.data, context);
     if (!permission.allowed) return errorResult(permission.reason ?? 'Permission denied', false);
-    const result = await runWithDeadline(
-      tool,
-      parsedInput.data,
-      context,
-      this.#config.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS,
-    );
-    const parsedOutput = tool.spec.outputSchema.safeParse(result);
+    const result = await runWithDeadline(tool.run, parsedInput.data, context, this.#timeoutMs);
+    const parsedOutput = tool.parseOutput(result);
     if (!parsedOutput.success) return errorResult('Tool returned an invalid result', false);
     return parsedOutput.data as ToolResult;
   }
@@ -124,6 +150,11 @@ export class ToolRegistryBuilder {
 
   /** Captures the current ordered tool set for stable turn execution. */
   build(): ToolRegistryView {
-    return new SnapshotToolRegistryView(new Map(this.#tools), this.#config);
+    const tools = new Map(
+      [...this.#tools.entries()].map(([name, tool]) => [name, snapshotTool(tool)] as const),
+    );
+    const checkPermission = this.#config.checkPermission;
+    const timeoutMs = this.#config.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+    return new SnapshotToolRegistryView(tools, checkPermission, timeoutMs);
   }
 }
