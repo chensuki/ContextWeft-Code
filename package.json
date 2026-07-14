@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "performance:local": "tsx tests/performance/measure.ts",
-    "lint": "biome check .",
+    "lint": "biome lint src tests package.json tsconfig.json vitest.config.ts biome.json",
     "format": "biome format --write .",
     "typecheck": "tsc --noEmit"
   },

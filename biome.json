@@ -1,7 +1,14 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.3/schema.json",
   "files": {
-    "includes": ["**", "!!node_modules", "!!coverage", "!!dist"]
+    "includes": [
+      "src/**",
+      "tests/**",
+      "package.json",
+      "tsconfig.json",
+      "vitest.config.ts",
+      "biome.json"
+    ]
   },
   "formatter": {
     "enabled": true,
