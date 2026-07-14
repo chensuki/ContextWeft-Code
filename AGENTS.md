@@ -27,6 +27,9 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 | TUI | `react` + `ink` + `ink-spinner` + `ink-text-input` |
 | 类型 | `@types/node` + `@types/react` |
 | Schema / JSON Schema | `zod` + `zod-to-json-schema` |
+| MCP Client | `@modelcontextprotocol/sdk` v1.x（STDIO + Streamable HTTP） |
+| MCP JSON Schema | `ajv`（2020-12） |
+| Markdown frontmatter | `yaml` |
 | 文件匹配 | `fast-glob` |
 | 子进程 | `node:child_process` |
 | 测试 | `vitest` + `@vitest/coverage-v8`;TUI 组件测试用 `ink-testing-library` + `jsdom`(`.tsx` 测试文件顶部用 `// @vitest-environment jsdom`) |
