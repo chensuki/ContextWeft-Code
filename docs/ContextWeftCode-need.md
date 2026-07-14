@@ -17,7 +17,9 @@
 - **数据可控性差**:代码与对话外发到不可审计的服务
 - **协议锁定**:难以挂接自研工具 / 私有模型
 
-ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代方案,以四语言并行实现,把"工具 + 记忆 + 权限 + 多 Agent"作为一等公民。
+ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代方案。项目采用
+**TypeScript-first** 路线,先完成并稳定 TypeScript 产品能力,再评估 Python / Go / Java 行为复刻,
+把"工具 + 记忆 + 权限 + 多 Agent"作为一等公民。
 
 ### 1.2 目标(Goals)
 - **G1**:在终端提供类 Claude Code 的交互体验(流式 + 多轮)
@@ -25,7 +27,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 - **G3**:实现 ReAct 范式的 Agent Loop,具备自主规划 / 纠错能力
 - **G4**:通过 5 层权限防御,支持企业级部署
 - **G5**:支持 SubAgent / Worktree / Agent Teams 三种协作范式
-- **G6**:四语言实现版本行为一致(Java / Go / Python / TypeScript)
+- **G6**:TypeScript 版本完整稳定后,再以同一契约验证 Python / Go / Java 行为一致性
 
 ### 1.3 成功指标(SMART)
 | ID | 指标 | 目标值 | 度量方式 |
@@ -43,7 +45,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 
 ### 2.1 In Scope(本版本交付)
 - 15 项核心功能模块(见第 5 章)
-- 四语言实现版本(Java / Go / Python / TypeScript)
+- TypeScript 完整实现;Python / Go / Java 属于 TypeScript 版本完成后的后续评估范围
 - TUI 终端交互(Ink / Bubble Tea / Textual / JLine)
 - Anthropic Messages 协议作为首个 LLM 接入协议,通过 Provider Profile 支持 Anthropic、GLM、DeepSeek、MiniMax
 - MCP 协议接入(STDIO / HTTP)
@@ -98,7 +100,7 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### 4.2 四语言栈映射
+### 4.2 目标语言栈映射(TypeScript 完成后再评估其他语言)
 | 层 | TypeScript | Python | Go | Java |
 |----|------------|--------|----|------|
 | L1 交互 | Ink / blessed | Textual | Bubble Tea | JLine / Lanterna |
@@ -141,37 +143,41 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 - **优先级**:M / **语言**:四语言均 P1
 
 ### FR-004 MCP 协议接入
-- **描述**:系统应作为 MCP 客户端,通过 STDIO / HTTP / SSE 三种 transport 接入外部 MCP 服务器的工具列表。
+- **描述**:系统应作为 MCP 客户端,通过 STDIO / Streamable HTTP 两种 transport 接入外部 MCP
+  服务器的工具列表;旧 HTTP+SSE 仅用于历史兼容,当前产品不实现。
 - **验收**:
   - 配置文件声明 MCP servers,启动时连接并拉取 tool list
-  - 支持动态 reload(配置变更后无需重启)
+  - 支持自动监听和显式命令触发动态 reload(配置变更后无需重启)
   - MCP 工具与内置工具统一走 Function Calling schema
-- **优先级**:S / **语言**:TS P1,Python P1,Go P2,Java P2
+- **优先级**:S / **语言**:TS P1;其他语言在 TS 完整版后评估
 
 ### FR-005 Skill 技能包系统
-- **描述**:系统应支持加载 Skill 包,每个包包含 `prompt.md` + `tools/*.json` + `resources/`。
+- **描述**:系统应支持加载以 `SKILL.md` 为入口、可附带 `resources/` 的 Skill 包。
 - **验收**:
   - Skill 路径:用户级 `~/.contextweft/skills/` + 项目级 `.contextweft/skills/`
-  - 加载后可在 System Prompt 注入 skill 描述,且动态把工具并入可用集
-  - 支持按需 `use_skill <name>` 显式装载
-- **优先级**:S / **语言**:四语言均 P1
+  - 启动时只发现 name/description,正文仅在激活后进入 internal extension context
+  - 支持 `/skill use <name>` 和 LLM `UseSkill` 工具按需装载
+  - Skill 资源读取限制在该 Skill 的 `resources/` 目录
+- **优先级**:S / **语言**:TS P1;其他语言在 TS 完整版后评估
 
 ### FR-006 Slash Command 框架
 - **描述**:系统应支持内置 + 用户自定义 `/command` 斜杠命令,如 `/help`、`/commit`、`/review`。
 - **验收**:
   - 命令注册走统一接口 `registerCommand(name, handler, schema)`
-  - 内置命令可被用户命令覆盖(需 `--force`)
+  - 自定义命令使用 Markdown prompt;项目级命令覆盖用户级命令
+  - 内置命令只允许通过项目配置显式授权覆盖
   - 命令参数支持位置参数与命名参数
-- **优先级**:S / **语言**:TS P1,Python P1,Go P2,Java P2
+- **优先级**:S / **语言**:TS P1;其他语言在 TS 完整版后评估
 
 ### FR-007 Hook 生命周期钩子
-- **描述**:系统应在关键生命周期点暴露 Hook:`SessionStart` / `SessionEnd` / `PreToolUse` / `PostToolUse` / `PreCompact` / `PostCompact`。
+- **描述**:系统应在已有真实生命周期点暴露 Hook。M2 实现 `SessionStart` / `SessionEnd` /
+  `PreToolUse` / `PostToolUse`;`PreCompact` / `PostCompact` 随上下文压缩阶段实现。
 - **验收**:
-  - Hook 配置写在 `settings.json` 或 `hooks/` 目录
+  - Hook 配置写在 `settings.json`
   - 支持 shell hook(退出码 0 = 通过,2 = 阻断,其他 = 错误)
-  - Hook 输出可注入额外 system prompt 或修改工具参数
-  - Hook 超时不阻塞主流程(默认 5 s)
-- **优先级**:S / **语言**:TS P1,Python P1,Go P2,Java P2
+  - Hook 输出可追加脱敏 context,但不能静默修改工具参数
+  - Hook 默认超时 5 s;PreToolUse 错误时 fail-closed,其他生命周期记录警告后继续
+- **优先级**:S / **语言**:TS P1;其他语言在 TS 完整版后评估
 
 ### FR-008 5 层纵深权限防御
 - **描述**:系统应通过 5 层权限闸门防御风险操作。权限闸门使用 P1-P5 编号,避免与 §4.1 系统架构层 L1-L5 混淆。
@@ -281,7 +287,8 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 
 ### 7.2 协议约束
 - **Function Calling**:M1 内部工具契约保持 SDK 无关,由 Anthropic protocol adapter 转换为 Messages tools/content blocks
-- MCP 遵循 Model Context Protocol 2025-06-18 spec
+- MCP 使用官方 TypeScript SDK v1.x 协商协议版本,仅实现 STDIO 与 Streamable HTTP;SDK v2 稳定后
+  通过独立 Spec 评估迁移
 - 内部 IPC 使用 JSON-RPC 2.0(便于多语言子进程协作)
 
 ### 7.3 合规约束
@@ -302,11 +309,11 @@ ContextWeftCode 旨在提供一个**开源、可扩展、可自托管**的替代
 |--------|------|------|------|
 | **M0** 脚手架 | 仓库结构 + Spec 三件套 + CLAUDE.md + CI | TS | 空仓库可跑通构建 |
 | **M1** MVP | FR-001 基础 TUI / FR-002 / FR-003 运行期主循环 / FR-008(P1+P3) / Anthropic Messages 四 Provider Profile | TS P1 | 任选一个已配置 Provider 跑通终端最小闭环;不含历史回溯与跨进程恢复 |
-| **M2** 多语言骨架 | 同 M1 切到 Python / Go / Java | 四语言 | 同一 e2e 在四语言通过 |
-| **M3** 协议扩展 | FR-004 MCP / FR-005 Skill / FR-006 Slash / FR-007 Hook | TS P1 | 加载外部 MCP server 跑通 |
-| **M4** 记忆 / 权限 | FR-008(P2+P4+P5) / FR-009 / FR-010 | 四语言 | 长会话不 OOM,5 层权限闸门完整生效 |
-| **M5** 多 Agent | FR-011 SubAgent / FR-012 Worktree | TS P1 | 3 并发子任务跑通 |
-| **M6** Teams | FR-013 Agent Teams | TS P1 | 团队配置 + 跨会话复用 |
+| **M2** 扩展运行时 | FR-004 MCP / FR-005 Skill / FR-006 Slash / FR-007 Hook | TS | Slash 加载 Skill,Agent 调 MCP 工具并经过 Hook |
+| **M3** 安全 / 连续性 | FR-008(P2+P4) / FR-009 / FR-010 / FR-014 / FR-015 | TS | 长会话、恢复、Plan 和权限确认闭环 |
+| **M4** 多 Agent 隔离 | FR-011 SubAgent / FR-012 Worktree / FR-008(P5) | TS | 3 并发子任务在隔离 worktree 跑通 |
+| **M5** Teams / TS 完整版 | FR-013 Agent Teams + TypeScript 产品硬化 | TS | 团队配置、跨会话复用及完整 TS DoD |
+| **M6+** 多语言评估 | TypeScript 完成后评估 Python / Go / Java 行为复刻 | TS 完成后评估 | 是否启动由 TS 完整版质量与维护成本决定 |
 
 ### 8.1 M1 工程边界
 
