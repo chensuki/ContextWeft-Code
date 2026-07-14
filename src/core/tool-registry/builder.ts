@@ -1,7 +1,13 @@
 import { redactSensitive } from '../../lib/logger.js';
 import type { LlmToolDefinition } from '../../llm/types.js';
 import type { ToolResult } from '../types.js';
-import type { Tool, ToolContext, ToolRegistryConfig } from './types.js';
+import type {
+  HookEventResult,
+  HookRunnerView,
+  Tool,
+  ToolContext,
+  ToolRegistryConfig,
+} from './types.js';
 
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 
@@ -84,6 +90,44 @@ async function runWithDeadline(
   }
 }
 
+/**
+ * Builds the redacted payload handed to a Hook event for one tool invocation.
+ *
+ * The `input` is the already-validated value the tool will receive; Hooks must
+ * never receive the raw unvalidated input, and the runner cannot mutate it.
+ */
+function hookPayload(
+  toolName: string,
+  input: unknown,
+  context: ToolContext,
+): { readonly cwd: string; readonly toolName: string; readonly input: unknown } {
+  return { cwd: context.cwd, toolName, input };
+}
+
+/**
+ * Redacted, fail-closed message for a PreToolUse block or error. The wording
+ * must reference "hook" so callers can distinguish Hook rejections from
+ * permission denials, without echoing command lines or stdin.
+ */
+function preHookBlockedResult(result: HookEventResult): ToolResult {
+  if (result.blocked !== undefined) {
+    return errorResult(`Hook blocked: ${result.blocked.reason}`, false);
+  }
+  const detail = result.error?.message ?? 'pre-use hook failed';
+  return errorResult(`Hook error: ${detail}`, false);
+}
+
+/**
+ * Folds Pre/Post context into a copy of the tool result (SPEC §11.4). The
+ * runner concatenates per-Hook context in execution order; the registry
+ * prepends the accumulated Pre context and appends the accumulated Post
+ * context. The original result is never mutated.
+ */
+function withHookContext(result: ToolResult, preContext: string, postContext: string): ToolResult {
+  if (preContext.length === 0 && postContext.length === 0) return result;
+  return { ...result, content: `${preContext}${result.content}${postContext}` };
+}
+
 /** Immutable execution snapshot for one agent turn. */
 export interface ToolRegistryView {
   getSchemas(): readonly LlmToolDefinition[];
@@ -93,15 +137,18 @@ export interface ToolRegistryView {
 class SnapshotToolRegistryView implements ToolRegistryView {
   readonly #tools: ReadonlyMap<string, SnapshotToolEntry>;
   readonly #checkPermission: ToolRegistryConfig['checkPermission'];
+  readonly #hooks: HookRunnerView | undefined;
   readonly #timeoutMs: number;
 
   constructor(
     tools: ReadonlyMap<string, SnapshotToolEntry>,
     checkPermission: ToolRegistryConfig['checkPermission'],
+    hooks: HookRunnerView | undefined,
     timeoutMs: number,
   ) {
     this.#tools = tools;
     this.#checkPermission = checkPermission;
+    this.#hooks = hooks;
     this.#timeoutMs = timeoutMs;
   }
 
@@ -114,7 +161,7 @@ class SnapshotToolRegistryView implements ToolRegistryView {
     }));
   }
 
-  /** Executes the only permitted validation, permission, timeout, and output pipeline. */
+  /** Executes the only permitted validation, permission, Hook, timeout, and output pipeline. */
   async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
     const tool = this.#tools.get(name);
     if (!tool) return errorResult(`Permission denied: tool not registered: ${name}`, false);
@@ -124,7 +171,33 @@ class SnapshotToolRegistryView implements ToolRegistryView {
     }
     const permission = this.#checkPermission(name, parsedInput.data, context);
     if (!permission.allowed) return errorResult(permission.reason ?? 'Permission denied', false);
-    const result = await runWithDeadline(tool.run, parsedInput.data, context, this.#timeoutMs);
+    return this.#runPipeline(tool, parsedInput.data, context);
+  }
+
+  /** Runs Pre Hooks -> tool -> Post Hooks -> context append -> output validation. */
+  async #runPipeline(
+    tool: SnapshotToolEntry,
+    input: unknown,
+    context: ToolContext,
+  ): Promise<ToolResult> {
+    const payload = hookPayload(tool.name, input, context);
+    const hooks = this.#hooks;
+    let preContext = '';
+    if (hooks !== undefined) {
+      const pre = await hooks.runEvent('PreToolUse', payload);
+      if (pre.blocked !== undefined || pre.error !== undefined) return preHookBlockedResult(pre);
+      preContext = pre.context;
+    }
+    const result = await runWithDeadline(tool.run, input, context, this.#timeoutMs);
+    if (hooks === undefined) return this.#finalize(tool, result);
+    const post = await hooks.runEvent('PostToolUse', payload);
+    // PostToolUse errors are non-blocking (SPEC §11.3): continue to output validation.
+    const decorated = withHookContext(result, preContext, post.context);
+    return this.#finalize(tool, decorated);
+  }
+
+  /** Applies the final output schema check, returning the validated result. */
+  #finalize(tool: SnapshotToolEntry, result: ToolResult): ToolResult {
     const parsedOutput = tool.parseOutput(result);
     if (!parsedOutput.success) return errorResult('Tool returned an invalid result', false);
     return parsedOutput.data as ToolResult;
@@ -154,7 +227,8 @@ export class ToolRegistryBuilder {
       [...this.#tools.entries()].map(([name, tool]) => [name, snapshotTool(tool)] as const),
     );
     const checkPermission = this.#config.checkPermission;
+    const hooks = this.#config.hooks;
     const timeoutMs = this.#config.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-    return new SnapshotToolRegistryView(tools, checkPermission, timeoutMs);
+    return new SnapshotToolRegistryView(tools, checkPermission, hooks, timeoutMs);
   }
 }
