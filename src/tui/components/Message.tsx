@@ -17,20 +17,32 @@ function blockView(block: ContentBlock, index: number): ReactElement | null {
   );
 }
 
-/** Renders only user-visible messages and blocks. */
-export function MessageView(props: { readonly message: Message }): ReactElement | null {
-  if (props.message.visibility === 'internal') return null;
-  const label =
-    props.message.role === 'user' ? (
+function isToolResultMessage(message: Message): boolean {
+  return (
+    Array.isArray(message.content) &&
+    message.content.length > 0 &&
+    message.content.every((block) => block.type === 'tool_result')
+  );
+}
+
+function messageLabel(message: Message): ReactElement {
+  if (isToolResultMessage(message)) return <Text color={COLORS.tool}>Tool</Text>;
+  if (message.role === 'user') {
+    return (
       <Text color={COLORS.user} bold>
         You
       </Text>
-    ) : (
-      <Text>Agent</Text>
     );
+  }
+  return <Text>Agent</Text>;
+}
+
+/** Renders only user-visible messages and blocks. */
+export function MessageView(props: { readonly message: Message }): ReactElement | null {
+  if (props.message.visibility === 'internal') return null;
   return (
     <Box flexDirection="column" marginBottom={1}>
-      {label}
+      {messageLabel(props.message)}
       {typeof props.message.content === 'string' ? (
         <Text>{props.message.content}</Text>
       ) : (

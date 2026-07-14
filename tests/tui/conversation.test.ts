@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ToolRegistry } from '../../src/core/tool-registry/index.js';
 import type { Message } from '../../src/core/types.js';
 import { appendMultiline } from '../../src/tui/components/InputBox.js';
 import { MessageView } from '../../src/tui/components/Message.js';
@@ -9,8 +10,37 @@ import {
   summarizeSession,
 } from '../../src/tui/conversation-state.js';
 import { reduceUiEvent } from '../../src/tui/hooks/useAgentTurn.js';
+import { type AgentRunnerDependencies, createRunner } from '../../src/tui/runner.js';
 
 describe('conversation state', () => {
+  it('settles transient UI state after an Agent Turn completes', async () => {
+    let starts = 0;
+    let finishes = 0;
+    const dependencies: AgentRunnerDependencies = {
+      llmClient: {
+        async *stream() {
+          yield { type: 'text_delta', text: 'done' } as const;
+          yield { type: 'content_block_stop', index: 0 } as const;
+        },
+      },
+      toolRegistry: new ToolRegistry({ checkPermission: () => ({ allowed: true }) }),
+      systemPrompt: 'system',
+      cwd: process.cwd(),
+    };
+    const runner = createRunner(
+      dependencies,
+      () => undefined,
+      () => (starts += 1),
+      () => (finishes += 1),
+    );
+
+    const result = await runner.run([], 'hello', new AbortController().signal);
+
+    expect(result.status).toBe('completed');
+    expect(starts).toBe(1);
+    expect(finishes).toBe(1);
+  });
+
   it('allows one active turn and exactly one pending message', () => {
     const initial = createConversationState();
     const first = queueSubmission(initial, 'first');
@@ -38,6 +68,26 @@ describe('conversation state', () => {
 });
 
 describe('TUI projections', () => {
+  it('renders protocol user-role tool results as Tool instead of You', () => {
+    const rendered = MessageView({
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'read-1',
+            content: 'file contents',
+            is_error: false,
+          },
+        ],
+      },
+    });
+    const output = JSON.stringify(rendered);
+
+    expect(output).toContain('Tool');
+    expect(output).not.toContain('You');
+  });
+
   it('summarizes only visible user turns when exiting', () => {
     const messages: readonly Message[] = [
       { role: 'user', content: 'runtime', visibility: 'internal' },

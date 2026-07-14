@@ -1,42 +1,16 @@
 import { Box, Text, useApp, useInput } from 'ink';
 import Spinner from 'ink-spinner';
 import { type ReactElement, useCallback, useEffect, useState } from 'react';
-import { runAgentTurn } from '../core/agent-loop/loop.js';
-import type { ToolRegistry } from '../core/tool-registry/index.js';
-import type { LlmClient } from '../llm/types.js';
 import { COLORS } from './colors.js';
 import { InputBox } from './components/InputBox.js';
 import { MessageView } from './components/Message.js';
 import { ToolCall } from './components/ToolCall.js';
 import { summarizeSession } from './conversation-state.js';
 import { useAgentTurn } from './hooks/useAgentTurn.js';
-import { type ConversationRunner, useConversation } from './hooks/useConversation.js';
+import { useConversation } from './hooks/useConversation.js';
+import { type AgentRunnerDependencies, createRunner } from './runner.js';
 
-export interface AppProps {
-  readonly llmClient: LlmClient;
-  readonly toolRegistry: ToolRegistry;
-  readonly systemPrompt: string;
-  readonly cwd: string;
-}
-
-function createRunner(
-  props: AppProps,
-  onEvent: ReturnType<typeof useAgentTurn>['onEvent'],
-  onStart: () => void,
-): ConversationRunner {
-  return {
-    run: (messages, userMessage, abortSignal) => {
-      onStart();
-      return runAgentTurn({
-        ...props,
-        messages,
-        userMessage,
-        abortSignal,
-        onEvent,
-      });
-    },
-  };
-}
+export type AppProps = AgentRunnerDependencies;
 
 function useExitControl(status: 'idle' | 'running', cancel: () => void): boolean {
   const { exit } = useApp();
@@ -56,7 +30,9 @@ function useExitControl(status: 'idle' | 'running', cancel: () => void): boolean
 export function App(props: AppProps): ReactElement {
   const [input, setInput] = useState('');
   const agentUi = useAgentTurn();
-  const conversation = useConversation(createRunner(props, agentUi.onEvent, agentUi.reset));
+  const conversation = useConversation(
+    createRunner(props, agentUi.onEvent, agentUi.reset, agentUi.reset),
+  );
   const exiting = useExitControl(conversation.state.status, conversation.cancel);
   const submit = useCallback(
     (value: string) => {
