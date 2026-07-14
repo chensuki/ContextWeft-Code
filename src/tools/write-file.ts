@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
 import { TOOL_RESULT_SCHEMA, toolFailure, toolSuccess } from './_utils.js';
@@ -23,8 +24,9 @@ export const writeFileTool: Tool = {
     name: 'WriteFile',
     description:
       'Writes a file, creating it if needed or replacing it. Parent directories are created automatically.',
-    inputSchema: INPUT_SCHEMA,
+    input: createZodValidator(INPUT_SCHEMA),
     outputSchema: TOOL_RESULT_SCHEMA,
+    source: 'builtin',
   },
   run: (input, context) => runWriteFile(input as WriteFileInput, context),
 };

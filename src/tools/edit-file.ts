@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
 import { TOOL_RESULT_SCHEMA, ToolOperationError, toolFailure, toolSuccess } from './_utils.js';
@@ -43,8 +44,9 @@ export const editFileTool: Tool = {
   spec: {
     name: 'EditFile',
     description: 'Replaces one exact, unique string in a file while preserving text format.',
-    inputSchema: INPUT_SCHEMA,
+    input: createZodValidator(INPUT_SCHEMA),
     outputSchema: TOOL_RESULT_SCHEMA,
+    source: 'builtin',
   },
   run: (input, context) => runEditFile(input as EditFileInput, context),
 };

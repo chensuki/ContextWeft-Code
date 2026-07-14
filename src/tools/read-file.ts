@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { z } from 'zod';
+import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
 import {
@@ -44,8 +45,9 @@ export const readFileTool: Tool = {
   spec: {
     name: 'ReadFile',
     description: 'Reads a file from the local filesystem. For large files, use offset and limit.',
-    inputSchema: INPUT_SCHEMA,
+    input: createZodValidator(INPUT_SCHEMA),
     outputSchema: TOOL_RESULT_SCHEMA,
+    source: 'builtin',
   },
   run: (input, context) => runReadFile(input as ReadFileInput, context),
 };

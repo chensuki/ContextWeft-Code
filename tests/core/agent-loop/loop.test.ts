@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { runAgentTurn } from '../../../src/core/agent-loop/loop.js';
 import { ToolRegistry } from '../../../src/core/tool-registry/index.js';
 import type { Tool } from '../../../src/core/tool-registry/types.js';
+import { createZodValidator } from '../../../src/core/tool-registry/validator.js';
 import type { Message } from '../../../src/core/types.js';
 import type { LlmClient, LlmStreamEvent } from '../../../src/llm/types.js';
 import { TOOL_RESULT_SCHEMA } from '../../../src/tools/_utils.js';
@@ -29,8 +30,9 @@ function tool(name: string, run: Tool['run']): Tool {
     spec: {
       name,
       description: `${name} fixture`,
-      inputSchema: z.object({ value: z.number() }),
+      input: createZodValidator(z.object({ value: z.number() })),
       outputSchema: TOOL_RESULT_SCHEMA,
+      source: 'builtin',
     },
     run,
   };

@@ -1,5 +1,4 @@
 import { redactSensitive } from '../../lib/logger.js';
-import { toLlmJsonSchema } from '../../llm/schema.js';
 import type { LlmToolDefinition } from '../../llm/types.js';
 import type { ToolResult } from '../types.js';
 import type { Tool, ToolContext, ToolRegistryConfig } from './types.js';
@@ -13,12 +12,6 @@ function errorResult(content: string, recoverable: boolean): ToolResult {
 function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return String(redactSensitive(message));
-}
-
-function validationMessage(
-  issues: readonly { path: readonly PropertyKey[]; message: string }[],
-): string {
-  return issues.map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ');
 }
 
 async function runWithDeadline(
@@ -75,7 +68,7 @@ export class ToolRegistry {
     return [...this.#tools.values()].map(({ spec }) => ({
       name: spec.name,
       description: spec.description,
-      inputSchema: toLlmJsonSchema(spec.inputSchema),
+      inputSchema: spec.input.jsonSchema,
     }));
   }
 
@@ -88,12 +81,9 @@ export class ToolRegistry {
   async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
     const tool = this.#tools.get(name);
     if (!tool) return errorResult(`Permission denied: tool not registered: ${name}`, false);
-    const parsedInput = tool.spec.inputSchema.safeParse(input);
+    const parsedInput = tool.spec.input.parse(input);
     if (!parsedInput.success) {
-      return errorResult(
-        `Invalid tool input: ${validationMessage(parsedInput.error.issues)}`,
-        true,
-      );
+      return errorResult(`Invalid tool input: ${parsedInput.message}`, true);
     }
     const permission = this.#config.checkPermission(name, parsedInput.data, context);
     if (!permission.allowed) return errorResult(permission.reason ?? 'Permission denied', false);

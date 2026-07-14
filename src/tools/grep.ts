@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fastGlob from 'fast-glob';
 import { z } from 'zod';
+import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
 import { TOOL_RESULT_SCHEMA, toolFailure, toolSuccess, truncateResult } from './_utils.js';
@@ -129,8 +130,9 @@ export const grepTool: Tool = {
   spec: {
     name: 'Grep',
     description: 'Searches file contents using a regex with optional file filtering and context.',
-    inputSchema: INPUT_SCHEMA,
+    input: createZodValidator(INPUT_SCHEMA),
     outputSchema: TOOL_RESULT_SCHEMA,
+    source: 'builtin',
   },
   run: (input, context) => runGrep(input as GrepInput, context),
 };

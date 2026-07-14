@@ -1,5 +1,6 @@
 import fastGlob from 'fast-glob';
 import { z } from 'zod';
+import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
 import { TOOL_RESULT_SCHEMA, toolFailure, toolSuccess, truncateResult } from './_utils.js';
@@ -35,8 +36,9 @@ export const globTool: Tool = {
   spec: {
     name: 'Glob',
     description: 'Finds files matching a glob pattern and returns normalized absolute paths.',
-    inputSchema: INPUT_SCHEMA,
+    input: createZodValidator(INPUT_SCHEMA),
     outputSchema: TOOL_RESULT_SCHEMA,
+    source: 'builtin',
   },
   run: (input, context) => runGlob(input as GlobInput, context),
 };

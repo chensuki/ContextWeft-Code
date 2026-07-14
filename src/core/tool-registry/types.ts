@@ -1,11 +1,13 @@
 import type { z } from 'zod';
 import type { ToolResult } from '../types.js';
+import type { ToolInputValidator } from './validator.js';
 
 export interface ToolSpec {
   readonly name: string;
   readonly description: string;
-  readonly inputSchema: z.ZodTypeAny;
+  readonly input: ToolInputValidator;
   readonly outputSchema: z.ZodTypeAny;
+  readonly source: 'builtin' | 'skill' | `mcp:${string}`;
 }
 
 export interface ToolContext {

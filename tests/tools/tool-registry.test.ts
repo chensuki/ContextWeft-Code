@@ -2,19 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ToolRegistry } from '../../src/core/tool-registry/index.js';
 import type { Tool } from '../../src/core/tool-registry/types.js';
+import { createAjvValidator, createZodValidator } from '../../src/core/tool-registry/validator.js';
+import { TOOL_RESULT_SCHEMA } from '../../src/tools/_utils.js';
 
 function echoTool(run?: Tool['run']): Tool {
   return {
     spec: {
       name: 'Echo',
       description: 'Echoes a value.',
-      inputSchema: z.object({ value: z.string() }),
-      outputSchema: z.object({
-        content: z.string(),
-        is_error: z.boolean(),
-        is_recoverable: z.boolean(),
-        metadata: z.record(z.unknown()).optional(),
-      }),
+      input: createZodValidator(z.object({ value: z.string() })),
+      outputSchema: TOOL_RESULT_SCHEMA,
+      source: 'builtin',
     },
     run:
       run ??
@@ -63,6 +61,41 @@ describe('ToolRegistry', () => {
       is_recoverable: true,
     });
     expect(calls).toBe(0);
+  });
+
+  it('rejects invalid AJV tool input without running or exposing input values', async () => {
+    let runs = 0;
+    const secret = 'validator-secret-value';
+    const registry = new ToolRegistry({ checkPermission: () => ({ allowed: true }) });
+    registry.register({
+      spec: {
+        name: 'DynamicEcho',
+        description: 'Echoes dynamic text.',
+        input: createAjvValidator({
+          type: 'object',
+          properties: { text: { type: 'string' } },
+          required: ['text'],
+          additionalProperties: false,
+        }),
+        outputSchema: TOOL_RESULT_SCHEMA,
+        source: 'mcp:demo',
+      },
+      async run() {
+        runs += 1;
+        return { content: 'called', is_error: false, is_recoverable: false };
+      },
+    });
+
+    const invalidType = await registry.execute('DynamicEcho', { text: 1 }, CONTEXT);
+    const sensitiveInput = await registry.execute(
+      'DynamicEcho',
+      { text: { value: secret } },
+      CONTEXT,
+    );
+
+    expect(invalidType).toMatchObject({ is_error: true, is_recoverable: true });
+    expect(sensitiveInput.content).not.toContain(secret);
+    expect(runs).toBe(0);
   });
 
   it('applies permission checks before running a valid tool', async () => {
