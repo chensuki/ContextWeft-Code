@@ -1,0 +1,226 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { runAgentTurn } from '../../../src/core/agent-loop/loop.js';
+import { ToolRegistry } from '../../../src/core/tool-registry/index.js';
+import type { Tool } from '../../../src/core/tool-registry/types.js';
+import type { Message } from '../../../src/core/types.js';
+import type { LlmClient, LlmStreamEvent } from '../../../src/llm/types.js';
+import { TOOL_RESULT_SCHEMA } from '../../../src/tools/_utils.js';
+
+function scriptedClient(scripts: readonly (readonly LlmStreamEvent[])[]): LlmClient {
+  let call = 0;
+  return {
+    async *stream() {
+      const events = scripts[call] ?? [];
+      call += 1;
+      yield* events;
+    },
+  };
+}
+
+function registry(tools: readonly Tool[] = []): ToolRegistry {
+  const value = new ToolRegistry({ checkPermission: () => ({ allowed: true }) });
+  for (const tool of tools) value.register(tool);
+  return value;
+}
+
+function tool(name: string, run: Tool['run']): Tool {
+  return {
+    spec: {
+      name,
+      description: `${name} fixture`,
+      inputSchema: z.object({ value: z.number() }),
+      outputSchema: TOOL_RESULT_SCHEMA,
+    },
+    run,
+  };
+}
+
+describe('runAgentTurn', () => {
+  it('completes a text-only turn without mutating input history', async () => {
+    const input: readonly Message[] = [{ role: 'user', content: 'earlier' }];
+    const events: LlmStreamEvent[] = [];
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: input,
+      userMessage: 'hello',
+      llmClient: scriptedClient([
+        [
+          { type: 'text_delta', text: 'Hi' },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', stopReason: 'end_turn' },
+        ],
+      ]),
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.status).toBe('completed');
+    expect(input).toEqual([{ role: 'user', content: 'earlier' }]);
+    expect(result.messages.slice(-3)).toMatchObject([
+      { role: 'user', visibility: 'internal' },
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+    ]);
+    expect(events.some((event) => event.type === 'text_delta')).toBe(true);
+  });
+
+  it('executes tools concurrently and restores result order before the next model step', async () => {
+    let active = 0;
+    let maximumActive = 0;
+    const makeRun =
+      (label: string): Tool['run'] =>
+      async () => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, label === 'A' ? 20 : 5));
+        active -= 1;
+        return { content: label, is_error: false, is_recoverable: false };
+      };
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'run both',
+      llmClient: scriptedClient([
+        [
+          {
+            type: 'tool_input_delta',
+            index: 0,
+            toolUseId: 'a',
+            name: 'A',
+            partialJson: '{"value":1}',
+          },
+          { type: 'content_block_stop', index: 0 },
+          {
+            type: 'tool_input_delta',
+            index: 1,
+            toolUseId: 'b',
+            name: 'B',
+            partialJson: '{"value":2}',
+          },
+          { type: 'content_block_stop', index: 1 },
+          { type: 'message_stop', stopReason: 'tool_use' },
+        ],
+        [
+          { type: 'text_delta', text: 'done' },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', stopReason: 'end_turn' },
+        ],
+      ]),
+      toolRegistry: registry([tool('A', makeRun('A')), tool('B', makeRun('B'))]),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+
+    expect(result.status).toBe('completed');
+    expect(maximumActive).toBe(2);
+    const resultMessage = result.messages.find(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.some((block) => block.type === 'tool_result'),
+    );
+    expect(resultMessage?.content).toMatchObject([
+      { type: 'tool_result', tool_use_id: 'a', content: 'A' },
+      { type: 'tool_result', tool_use_id: 'b', content: 'B' },
+    ]);
+  });
+
+  it('redacts opaque blocks from UI events and step snapshots while preserving live history', async () => {
+    const visible: LlmStreamEvent[] = [];
+    const snapshots: unknown[] = [];
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'think',
+      llmClient: scriptedClient([
+        [
+          {
+            type: 'opaque_block',
+            index: 0,
+            block: {
+              type: 'opaque_llm',
+              value: { type: 'thinking', thinking: 'hidden', signature: 'sig' },
+            },
+          },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'text_delta', text: 'visible' },
+          { type: 'content_block_stop', index: 1 },
+          { type: 'message_stop', stopReason: 'end_turn' },
+        ],
+      ]),
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+      onEvent: (event) => visible.push(event),
+      onStep: (snapshot) => snapshots.push(snapshot),
+    });
+
+    expect(visible.some((event) => event.type === 'opaque_block')).toBe(false);
+    expect(JSON.stringify(snapshots)).not.toContain('hidden');
+    expect(JSON.stringify(snapshots)).toContain('"redacted":true');
+    expect(JSON.stringify(result.messages)).toContain('hidden');
+  });
+
+  it('rejects fragmented invalid JSON without executing a tool', async () => {
+    let calls = 0;
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'invalid',
+      llmClient: scriptedClient([
+        [
+          { type: 'tool_input_delta', index: 0, toolUseId: 'a', name: 'A', partialJson: '{bad' },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', stopReason: 'tool_use' },
+        ],
+      ]),
+      toolRegistry: registry([
+        tool('A', async () => {
+          calls += 1;
+          return { content: 'called', is_error: false, is_recoverable: false };
+        }),
+      ]),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.error?.name).toBe('ProtocolError');
+    expect(calls).toBe(0);
+  });
+
+  it('stops repeated tool signatures before executing the fifth duplicate', async () => {
+    let calls = 0;
+    const repeated = [
+      {
+        type: 'tool_input_delta',
+        index: 0,
+        toolUseId: 'same',
+        name: 'A',
+        partialJson: '{"value":1}',
+      },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', stopReason: 'tool_use' },
+    ] satisfies readonly LlmStreamEvent[];
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'loop',
+      llmClient: scriptedClient([repeated, repeated, repeated, repeated, repeated]),
+      toolRegistry: registry([
+        tool('A', async () => {
+          calls += 1;
+          return { content: String(calls), is_error: false, is_recoverable: false };
+        }),
+      ]),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.error?.message).toMatch(/loop/i);
+    expect(calls).toBe(4);
+  });
+});
