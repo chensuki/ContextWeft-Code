@@ -15,6 +15,7 @@ async function run(request: LlmStreamRequest): Promise<readonly LlmStreamEvent[]
 }
 
 describe.skipIf(!configured)('selected provider integration', () => {
+  // Real network round-trips need more than the 5s default test timeout.
   it('streams a short text response', async () => {
     const events = await run({
       systemPrompt: 'Reply with the single word OK.',
@@ -26,7 +27,7 @@ describe.skipIf(!configured)('selected provider integration', () => {
 
     expect(events.some((event) => event.type === 'text_delta')).toBe(true);
     expect(events.some((event) => event.type === 'message_stop')).toBe(true);
-  });
+  }, 30_000);
 
   it('can request a side-effect-free tool', async () => {
     const events = await run({
@@ -44,7 +45,7 @@ describe.skipIf(!configured)('selected provider integration', () => {
     });
 
     expect(events.some((event) => event.type === 'tool_input_delta')).toBe(true);
-  });
+  }, 30_000);
 
   it('never echoes the API key or hidden reasoning in any event', async () => {
     const events = await run({
@@ -60,5 +61,5 @@ describe.skipIf(!configured)('selected provider integration', () => {
     if (apiKey) expect(serialized).not.toContain(apiKey);
     // No Authorization header value leaks into the event stream.
     expect(serialized).not.toMatch(/Bearer\s+\S/i);
-  });
+  }, 30_000);
 });
