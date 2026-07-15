@@ -50,6 +50,7 @@ export type CommandEffect =
       readonly name: string;
       readonly task?: string;
     }
+  | { readonly type: 'disable-skill'; readonly name: string }
   | { readonly type: 'reload' }
   | { readonly type: 'clear' };
 

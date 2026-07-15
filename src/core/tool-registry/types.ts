@@ -70,6 +70,7 @@ export interface HookRunnerView {
   runEvent(
     event: ToolHookEvent,
     payload: { readonly cwd: string; readonly toolName: string; readonly input: unknown },
+    abortSignal?: AbortSignal,
   ): Promise<HookEventResult>;
 }
 

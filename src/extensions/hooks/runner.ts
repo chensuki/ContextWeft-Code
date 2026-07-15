@@ -316,7 +316,11 @@ export interface HookRunnerDependencies {
  */
 export interface HookRunnerView {
   /** Runs all Hooks for an event and returns the aggregated decision. */
-  runEvent(event: HookEvent, payload: Omit<HookEventPayload, 'event'>): Promise<HookEventResult>;
+  runEvent(
+    event: HookEvent,
+    payload: Omit<HookEventPayload, 'event'>,
+    toolAbortSignal?: AbortSignal,
+  ): Promise<HookEventResult>;
 }
 
 /** Mutable accumulator for one event run. */
@@ -376,8 +380,16 @@ export function createHookRunner(
   const runEvent = async (
     event: HookEvent,
     payload: Omit<HookEventPayload, 'event'>,
+    toolAbortSignal?: AbortSignal,
   ): Promise<HookEventResult> => {
     const hooks = registry.forEvent(event);
+    // Combine the runner's generation-level signal with the per-tool signal so
+    // that user cancellation, tool timeout or generation drain all terminate
+    // in-flight Hook subprocesses (SPEC §11.3, EVAL-005).
+    const combinedSignal =
+      toolAbortSignal !== undefined
+        ? AbortSignal.any([dependencies.abortSignal, toolAbortSignal])
+        : dependencies.abortSignal;
     const acc: EventAccumulator = {
       contexts: [],
       warnings: [],
@@ -386,7 +398,10 @@ export function createHookRunner(
       stop: false,
     };
     for (const hookDef of hooks) {
-      const result = await runHook(hookDef, { event, ...payload }, dependencies);
+      const result = await runHook(hookDef, { event, ...payload }, {
+        ...dependencies,
+        abortSignal: combinedSignal,
+      });
       foldResult(event, result, acc);
       if (acc.stop) break;
     }

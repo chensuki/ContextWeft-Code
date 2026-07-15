@@ -223,7 +223,7 @@ export class CommandRouter {
     if (name === undefined || name.length === 0) {
       throw new CommandParseError('Usage: /skill disable <name>', 'skill');
     }
-    return { type: 'display', text: `Skill "${name}" will be disabled for subsequent turns.` };
+    return { type: 'disable-skill', name };
   }
 
   /** `/hooks status` renders the redacted Hook projection. */

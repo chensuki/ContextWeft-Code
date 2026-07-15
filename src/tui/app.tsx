@@ -70,6 +70,16 @@ export function App(props: AppProps): ReactElement {
         setState: conversation.update,
         getState: () => conversation.state,
         ...(props.sessionController !== undefined ? { session: props.sessionController } : {}),
+        ...(props.extensions !== undefined
+          ? {
+              reload: async (): Promise<readonly string[]> => {
+                const ext = props.extensions;
+                if (ext === undefined) return [];
+                const result = await ext.runtime.reload('manual');
+                return result.notices;
+              },
+            }
+          : {}),
       });
     },
     [
@@ -78,6 +88,7 @@ export function App(props: AppProps): ReactElement {
       conversation.state,
       extensions,
       props.sessionController,
+      props.extensions,
     ],
   );
   const projection = props.extensionProjection ?? null;

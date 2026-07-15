@@ -128,10 +128,10 @@ describe('CommandRouter.route', () => {
     expect('task' in effect).toBe(false);
   });
 
-  it('routes /skill disable <name> to a display effect', async () => {
+  it('routes /skill disable <name> to a disable-skill effect', async () => {
     const effect = (await router().route('/skill disable review')) as CommandEffect;
-    expect(effect.type).toBe('display');
-    expect(effect.type === 'display' && effect.text.toLowerCase()).toContain('review');
+    expect(effect.type).toBe('disable-skill');
+    expect(effect.type === 'disable-skill' && effect.name).toBe('review');
   });
 
   it('routes /skill list to a display effect', async () => {

@@ -193,13 +193,13 @@ class SnapshotToolRegistryView implements ToolRegistryView {
     const hooks = this.#hooks;
     let preContext = '';
     if (hooks !== undefined) {
-      const pre = await hooks.runEvent('PreToolUse', payload);
+      const pre = await hooks.runEvent('PreToolUse', payload, context.abortSignal);
       if (pre.blocked !== undefined || pre.error !== undefined) return preHookBlockedResult(pre);
       preContext = pre.context;
     }
     const result = await runWithDeadline(tool.run, input, context, this.#timeoutMs);
     if (hooks === undefined) return this.#finalize(tool, result);
-    const post = await hooks.runEvent('PostToolUse', payload);
+    const post = await hooks.runEvent('PostToolUse', payload, context.abortSignal);
     // PostToolUse errors are non-blocking (SPEC §11.3): continue to output validation.
     const decorated = withHookContext(result, preContext, post.context);
     return this.#finalize(tool, decorated);

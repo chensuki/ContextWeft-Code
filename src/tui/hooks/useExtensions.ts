@@ -47,6 +47,8 @@ export interface ExtensionHandlers {
   getState(): ConversationState;
   /** Session skill controller; undefined disables skill activation. */
   readonly session?: SessionExtensionController;
+  /** Triggers a runtime reload; undefined when no extension runtime is wired. */
+  readonly reload?: () => Promise<readonly string[]>;
 }
 
 /** Translates a structured {@link CommandEffect} into conversation/session actions. */
@@ -55,6 +57,8 @@ interface EffectOutcome {
   readonly state: ConversationState | undefined;
   /** Pending skill activation to apply against the session. */
   readonly skillActivation: { readonly name: string; readonly body: string } | null;
+  /** Skill name to disable in the session, if any. */
+  readonly skillDisable: string | null;
   /** Whether the session should be reset to empty (clear). */
   readonly resetSession: boolean;
   /** Message to submit as the next pending turn, if any. */
@@ -66,6 +70,7 @@ interface EffectOutcome {
 const NO_OUTCOME: EffectOutcome = {
   state: undefined,
   skillActivation: null,
+  skillDisable: null,
   resetSession: false,
   submitMessage: null,
   notice: null,
@@ -127,6 +132,22 @@ export function useExtensions(projection: ExtensionProjection | null): {
         }
       }
     }
+    if (outcome.skillDisable !== null) {
+      handlers.session?.disable(outcome.skillDisable);
+    }
+    if (effect.type === 'reload' && handlers.reload !== undefined) {
+      // idle: fire reload immediately and surface notices.
+      // running: requestReload already set pendingReload for deferred activation.
+      const currentState = handlers.getState();
+      if (currentState.status === 'idle') {
+        try {
+          const notices = await handlers.reload();
+          if (notices.length > 0) setLastNotice(notices.join('\n'));
+        } catch (error) {
+          setLastNotice(error instanceof Error ? error.message : 'Reload failed');
+        }
+      }
+    }
     if (outcome.submitMessage !== null) handlers.submitMessage(outcome.submitMessage);
   }, []);
 
@@ -162,6 +183,8 @@ function computeEffectOutcome(
       return { ...NO_OUTCOME, state: clearConversation(state).state, resetSession: true };
     case 'activate-skill':
       return activateSkillOutcome(effect, state, projection);
+    case 'disable-skill':
+      return disableSkillOutcome(effect, state);
   }
 }
 
@@ -186,5 +209,17 @@ function activateSkillOutcome(
     ...NO_OUTCOME,
     skillActivation: { name: skill.name, body: skill.body },
     state: showDisplay(state, `Skill "${skill.name}" activated.`).state,
+  };
+}
+
+/** Disables a skill in the session for subsequent turns (SPEC §9.2). */
+function disableSkillOutcome(
+  effect: { readonly name: string },
+  state: ConversationState,
+): EffectOutcome {
+  return {
+    ...NO_OUTCOME,
+    skillDisable: effect.name,
+    state: showDisplay(state, `Skill "${effect.name}" disabled for subsequent turns.`).state,
   };
 }
