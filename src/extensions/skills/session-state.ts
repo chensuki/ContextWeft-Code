@@ -1,8 +1,5 @@
-import {
-  MAX_ACTIVE_SKILL_BODY_BYTES,
-  MAX_ACTIVE_SKILLS,
-  type SkillActivation,
-} from './types.js';
+import { MAX_ACTIVE_SKILL_BODY_BYTES, MAX_ACTIVE_SKILLS, type SkillActivation } from './types.js';
+import { redactSensitive } from '../../lib/logger.js';
 
 export { MAX_ACTIVE_SKILL_BODY_BYTES, MAX_ACTIVE_SKILLS } from './types.js';
 
@@ -18,6 +15,8 @@ export interface SessionExtensionState {
   readonly activeSkillNames: readonly string[];
   /** Bodies of the active Skills, aligned with {@link activeSkillNames}. */
   readonly sessionContext: readonly string[];
+  /** Redacted SessionStart Hook context, independent from Skill body alignment. */
+  readonly hookContext: readonly string[];
 }
 
 /** Result of reconciling active skills against a reloaded generation. */
@@ -32,17 +31,33 @@ export function createSessionExtensionState(): SessionExtensionState {
   return Object.freeze({
     activeSkillNames: Object.freeze([]),
     sessionContext: Object.freeze([]),
+    hookContext: Object.freeze([]),
   });
 }
 
 function freezeState(
   activeSkillNames: readonly string[],
   sessionContext: readonly string[],
+  hookContext: readonly string[],
 ): SessionExtensionState {
   return Object.freeze({
     activeSkillNames: Object.freeze([...activeSkillNames]),
     sessionContext: Object.freeze([...sessionContext]),
+    hookContext: Object.freeze([...hookContext]),
   });
+}
+
+/** Appends redacted SessionStart context without affecting active Skill alignment. */
+export function appendSessionHookContext(
+  state: SessionExtensionState,
+  context: string,
+): SessionExtensionState {
+  const redacted = redactSensitive(context);
+  if (typeof redacted !== 'string' || redacted.length === 0) return state;
+  return freezeState(state.activeSkillNames, state.sessionContext, [
+    ...state.hookContext,
+    redacted,
+  ]);
 }
 
 function totalBodySize(bodies: readonly string[]): number {
@@ -84,7 +99,7 @@ export function activateSkill(
       `Cannot activate skill "${skill.name}": active body total would exceed ${MAX_ACTIVE_SKILL_BODY_BYTES}/${MAX_ACTIVE_SKILL_BODY_BYTES} bytes (256KiB)`,
     );
   }
-  return freezeState([...state.activeSkillNames, skill.name], projectedBodies);
+  return freezeState([...state.activeSkillNames, skill.name], projectedBodies, state.hookContext);
 }
 
 /**
@@ -92,15 +107,12 @@ export function activateSkill(
  *
  * Disabling an unknown name is a no-op and returns the input state unchanged.
  */
-export function disableSkill(
-  state: SessionExtensionState,
-  name: string,
-): SessionExtensionState {
+export function disableSkill(state: SessionExtensionState, name: string): SessionExtensionState {
   const index = state.activeSkillNames.indexOf(name);
   if (index === -1) return state;
   const activeSkillNames = state.activeSkillNames.filter((_, idx) => idx !== index);
   const sessionContext = state.sessionContext.filter((_, idx) => idx !== index);
-  return freezeState(activeSkillNames, sessionContext);
+  return freezeState(activeSkillNames, sessionContext, state.hookContext);
 }
 
 /**
@@ -130,7 +142,10 @@ export function deactivateMissingSkills(
   if (notices.length === 0) {
     return { state, notices: Object.freeze([]) };
   }
-  return { state: freezeState(keptNames, keptBodies), notices: Object.freeze(notices) };
+  return {
+    state: freezeState(keptNames, keptBodies, state.hookContext),
+    notices: Object.freeze(notices),
+  };
 }
 
 /**

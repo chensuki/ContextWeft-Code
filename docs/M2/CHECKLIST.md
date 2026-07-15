@@ -157,7 +157,8 @@
 
 - [ ] **J.1** GitHub Actions 在 Windows、Linux、macOS 运行
   - ⏳ `.github/workflows/ci.yml` 已创建(三平台 × node matrix + coverage job);待首次真实 CI 推送验证
-- [x] **J.2** Node.js 20 和当前 LTS matrix 全部通过
+- [ ] **J.2** Node.js 20 和当前 LTS matrix 全部通过
+  - ⏳ workflow matrix 已配置，等待与 J.1 一起取得真实 GitHub Actions 结果
 - [ ] **J.3** CI 执行 frozen install、typecheck、lint、test；coverage 独立 job 通过
   - ⏳ 同 J.1,workflow 已配置完整步骤,待真实 CI 验证
 - [x] **J.4** README 包含 settings、Command、Skill、MCP、Hook、reload 和组合 Demo
@@ -166,7 +167,8 @@
 - [x] **J.7** 总 SRS、SPEC、TASKS、CHECKLIST 与最终实现一致
 - [x] **J.8** 每个 Phase 有独立 commit，commit message 含 `m2-phaseN`
 - [x] **J.9** `git diff --check` 通过，仓库无 `.env`、secret、fixture runtime 产物
-- [x] **J.10** M2 验收日期、验收人和发布 tag 在全部 A–J 通过后填写
+- [ ] **J.10** M2 验收日期、验收人和发布 tag 在全部 A–J 通过后填写
+  - ⏳ J.1/J.2/J.3 完成后填写；当前不得标记正式验收完成
 
 ## 验收签字
 

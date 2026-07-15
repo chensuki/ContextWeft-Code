@@ -39,7 +39,7 @@ export function createRunner(
           ...(lease !== null ? resolveLeaseOverrides(lease) : {}),
           messages,
           userMessage,
-          abortSignal,
+          abortSignal: combineAbortSignals(abortSignal, lease?.abortSignal),
           onEvent,
         });
       } finally {
@@ -56,8 +56,16 @@ export function createRunner(
   };
 }
 
+/** Cancels a Turn when either the user or its pinned generation aborts. */
+function combineAbortSignals(userSignal: AbortSignal, generationSignal?: AbortSignal): AbortSignal {
+  if (generationSignal === undefined) return userSignal;
+  return AbortSignal.any([userSignal, generationSignal]);
+}
+
 /** Acquires a Turn lease from the runtime, if one is wired up. */
-async function acquireLease(extensions: ExtensionRuntimeHandle | undefined): Promise<TurnLease | null> {
+async function acquireLease(
+  extensions: ExtensionRuntimeHandle | undefined,
+): Promise<TurnLease | null> {
   const runtime = extensions?.runtime;
   if (runtime === undefined) return null;
   return runtime.beginTurn();
@@ -70,9 +78,10 @@ async function releaseLease(lease: TurnLease | null): Promise<void> {
 }
 
 /** Builds the Agent Turn overrides pinned to the leased generation. */
-function resolveLeaseOverrides(
-  lease: TurnLease,
-): { toolRegistry: ToolRegistryView; extensionContext: readonly Message[] } {
+function resolveLeaseOverrides(lease: TurnLease): {
+  toolRegistry: ToolRegistryView;
+  extensionContext: readonly Message[];
+} {
   return {
     toolRegistry: lease.tools,
     extensionContext: lease.extensionContext,

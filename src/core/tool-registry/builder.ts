@@ -101,7 +101,13 @@ function hookPayload(
   input: unknown,
   context: ToolContext,
 ): { readonly cwd: string; readonly toolName: string; readonly input: unknown } {
-  return { cwd: context.cwd, toolName, input };
+  return Object.freeze({ cwd: context.cwd, toolName, input: redactSensitive(input) });
+}
+
+/** Redacts credential-like text returned by an untrusted Hook program. */
+function redactHookText(value: string): string {
+  const redacted = redactSensitive(value);
+  return typeof redacted === 'string' ? redacted : '';
 }
 
 /**
@@ -125,7 +131,10 @@ function preHookBlockedResult(result: HookEventResult): ToolResult {
  */
 function withHookContext(result: ToolResult, preContext: string, postContext: string): ToolResult {
   if (preContext.length === 0 && postContext.length === 0) return result;
-  return { ...result, content: `${preContext}${result.content}${postContext}` };
+  return {
+    ...result,
+    content: `${redactHookText(preContext)}${result.content}${redactHookText(postContext)}`,
+  };
 }
 
 /** Immutable execution snapshot for one agent turn. */

@@ -23,4 +23,28 @@ describe('extension performance harness', () => {
   it('freezes the budgets object', () => {
     expect(Object.isFrozen(BUDGETS)).toBe(true);
   });
+
+  it('reports values above a budget and accepts the exact thresholds', async () => {
+    const performanceModule = await import('./extensions.js');
+    expect(performanceModule).toHaveProperty('findBudgetBreaches');
+    const findBreaches = (
+      performanceModule as unknown as {
+        findBudgetBreaches(report: {
+          readonly runtimeAssembly: { readonly p95Ms: number };
+          readonly generationBuild: { readonly p95Ms: number };
+          readonly hookOverhead: { readonly p95Ms: number };
+        }): readonly string[];
+      }
+    ).findBudgetBreaches;
+    const atLimit = {
+      runtimeAssembly: { p95Ms: 100 },
+      generationBuild: { p95Ms: 500 },
+      hookOverhead: { p95Ms: 100 },
+    };
+
+    expect(findBreaches(atLimit)).toEqual([]);
+    expect(findBreaches({ ...atLimit, hookOverhead: { p95Ms: 101 } })).toEqual([
+      'hookOverhead P95 101.00ms > 100ms',
+    ]);
+  });
 });

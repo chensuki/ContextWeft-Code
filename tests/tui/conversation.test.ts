@@ -159,6 +159,7 @@ describe('runner Turn lease', () => {
       commands: { list: () => [], get: () => undefined },
       tools: leasedTools,
       extensionContext: [],
+      abortSignal: new AbortController().signal,
       async release(): Promise<void> {
         released = true;
       },

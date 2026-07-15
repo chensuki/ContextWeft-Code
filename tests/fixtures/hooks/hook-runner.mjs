@@ -16,6 +16,7 @@
  *   - timeout        : never exits; the runner must terminate it.
  *   - echo-stdin     : exit 0, echoes the parsed `event` field back as context
  *                      so the test can inspect the redacted payload.
+ *   - oversized-stdout/stderr: writes more than the protocol output limit.
  *
  * The fixture is dependency-free ESM so it runs deterministically on the
  * runner's default 5s budget across platforms.
@@ -79,12 +80,9 @@ switch (mode) {
   case 'secret': {
     // Report which credential-like variables survived env sanitization.
     // The test asserts none of these are visible to the child.
-    const leaked = [
-      'LLM_API_KEY',
-      'MCP_TOKEN',
-      'MY_SECRET',
-      'DB_PASSWORD',
-    ].filter((name) => process.env[name] !== undefined);
+    const leaked = ['LLM_API_KEY', 'MCP_TOKEN', 'MY_SECRET', 'DB_PASSWORD'].filter(
+      (name) => process.env[name] !== undefined,
+    );
     writeJson({
       context: leaked.length === 0 ? 'env-clean' : `leaked:${leaked.join(',')}`,
     });
@@ -92,7 +90,18 @@ switch (mode) {
     break;
   }
   case 'echo-stdin':
-    writeJson({ context: `event=${String(event?.event ?? 'unknown')}` });
+    writeJson({
+      context: `event=${String(event?.event ?? 'unknown')};apiKey=${String(event?.input?.apiKey ?? 'missing')}`,
+    });
+    process.exit(0);
+    break;
+  case 'oversized-stdout':
+    process.stdout.write('x'.repeat(64 * 1024 + 1));
+    process.exit(0);
+    break;
+  case 'oversized-stderr':
+    process.stderr.write('x'.repeat(64 * 1024 + 1));
+    writeJson({ context: 'must-not-be-accepted' });
     process.exit(0);
     break;
   case 'timeout':

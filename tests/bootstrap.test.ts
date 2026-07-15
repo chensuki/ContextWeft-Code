@@ -24,10 +24,7 @@ import type { ToolRegistryView } from '../src/core/tool-registry/index.js';
 import type { LlmToolDefinition } from '../src/llm/types.js';
 import type { ToolResult } from '../src/core/types.js';
 import type { Logger } from '../src/lib/logger.js';
-import type {
-  CommandDefinition,
-  CommandRegistryView,
-} from '../src/extensions/commands/types.js';
+import type { CommandDefinition, CommandRegistryView } from '../src/extensions/commands/types.js';
 import type { SkillRegistryView, SkillSummary } from '../src/extensions/skills/types.js';
 import type { HookDefinition, HookRegistryView } from '../src/extensions/hooks/types.js';
 import type { McpServerStatus } from '../src/extensions/mcp/manager.js';
@@ -54,7 +51,11 @@ function emptyHookRegistry(): HookRegistryView {
 function noopToolRegistry(): ToolRegistryView {
   return Object.freeze({
     getSchemas: (): readonly LlmToolDefinition[] => Object.freeze([]),
-    execute: async (): Promise<ToolResult> => ({ content: '', is_error: false, is_recoverable: false }),
+    execute: async (): Promise<ToolResult> => ({
+      content: '',
+      is_error: false,
+      is_recoverable: false,
+    }),
   });
 }
 
@@ -72,6 +73,7 @@ function fakeRuntime(generation: RuntimeGeneration): ExtensionRuntime {
         commands: generation.commands,
         tools: generation.tools,
         extensionContext: Object.freeze([]),
+        abortSignal: new AbortController().signal,
         release: async () => {},
       });
     },
@@ -123,8 +125,7 @@ function buildOptions(overrides: FixtureOptions = {}): CreateRuntimeOptions {
     cwd: process.cwd(),
     homeDir: process.cwd(),
     extensions: fakeRuntime(generation),
-    runSessionHook:
-      overrides.runSessionHook ?? (async () => ALLOWED),
+    runSessionHook: overrides.runSessionHook ?? (async () => ALLOWED),
     ...(overrides.sessionEndTimeoutMs !== undefined
       ? { sessionEndTimeoutMs: overrides.sessionEndTimeoutMs }
       : {}),
@@ -161,6 +162,28 @@ describe('createRuntime — assembly', () => {
     const runtime = await createRuntime(buildOptions({ mcpStatuses: [errorStatus] }));
     const statuses = runtime.extensions.currentGeneration.mcpStatus;
     expect(statuses.find((entry) => entry.id === 'broken')?.state).toBe('error');
+    await runtime.close();
+  });
+
+  it('stores redacted SessionStart context in the extension session', async () => {
+    let captured = '';
+    const extensions = {
+      ...fakeRuntime(stubGeneration()),
+      appendSessionHookContext(context: string): void {
+        captured = context;
+      },
+    } as ExtensionRuntime;
+    const runtime = await createRuntime({
+      ...buildOptions({
+        runSessionHook: async (event) => ({
+          context: event === 'SessionStart' ? 'token=session-secret' : '',
+          warnings: Object.freeze([]),
+        }),
+      }),
+      extensions,
+    });
+
+    expect(captured).toBe('token=[REDACTED]');
     await runtime.close();
   });
 });

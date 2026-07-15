@@ -8,7 +8,7 @@
  * The runtime is driven by an injected {@link GenerationSource} and
  * {@link McpClientFactory} so no real filesystem or SDK transport is touched.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ToolRegistryBuilder, type ToolRegistryView } from '../../src/core/tool-registry/index.js';
 import type { Tool } from '../../src/core/tool-registry/types.js';
 import type { ToolResult } from '../../src/core/types.js';
@@ -260,9 +260,7 @@ describe('ExtensionRuntime — rollback on candidate failure', () => {
 
     await expect(runtime.reload('manual')).rejects.toThrow(ReloadError);
     expect(runtime.currentGeneration.id).toBe(1);
-    expect(
-      runtime.currentGeneration.tools.getSchemas().map((tool) => tool.name),
-    ).toContain('old');
+    expect(runtime.currentGeneration.tools.getSchemas().map((tool) => tool.name)).toContain('old');
   });
 
   it('keeps the current generation after a failed reload and allows a later reload', async () => {
@@ -317,9 +315,7 @@ describe('ExtensionRuntime — rollback on candidate failure', () => {
 describe('ExtensionRuntime — MCP fingerprint reuse', () => {
   it('reuses only MCP clients whose resolved connection fingerprint is unchanged', async () => {
     // The first generation has one MCP server with client id "client-1".
-    const source = createMutableGenerationSource(
-      snapshot(['old'], { demo: 'client-1' }),
-    );
+    const source = createMutableGenerationSource(snapshot(['old'], { demo: 'client-1' }));
     const runtime = await createFixtureRuntime(source);
     const first = runtime.currentGeneration;
 
@@ -400,6 +396,37 @@ describe('ExtensionRuntime — pending generation replacement', () => {
     // The latest candidate (B, id 3) activates; the superseded A (id 2) was closed.
     expect(runtime.currentGeneration.id).toBe(3);
     expect(runtime.currentGeneration.mcpClientIds.demo).toBe('b');
+  });
+
+  it('force-drains the old generation after 30 seconds', async () => {
+    vi.useFakeTimers();
+    const firstManager = stubMcpManager({ demo: 'old' });
+    const source = createMutableGenerationSource({
+      ...snapshot(['old'], { demo: 'old' }),
+      mcp: firstManager,
+    });
+    const runtime = await createFixtureRuntime(source);
+    try {
+      const lease = runtime.beginTurn();
+      const nextManager = stubMcpManager({ demo: 'next' });
+      source.set({
+        ...snapshot(['next'], { demo: 'next' }),
+        mcp: nextManager,
+      });
+      const result = await runtime.reload('manual');
+      expect(result.pending).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(lease.abortSignal.aborted).toBe(true);
+      expect(firstManager.closed()).toBe(true);
+      expect(runtime.currentGeneration.id).toBe(2);
+      await lease.release();
+      expect(nextManager.closed()).toBe(false);
+    } finally {
+      await runtime.close();
+      vi.useRealTimers();
+    }
   });
 });
 

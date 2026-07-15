@@ -10,7 +10,7 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 ## 2. 当前阶段
 
 **M2 Extension Runtime** — 在 M1 闭环上增加 Slash Command、`SKILL.md`、MCP Client
-(STDIO + Streamable HTTP)和安全 Hook;M2 全部功能已实现并通过验收。
+(STDIO + Streamable HTTP)和安全 Hook;生产实现与本地门禁已完成，三平台 CI 验收待完成。
 
 详细范围:`docs/M2/SPEC.md` · 任务拆分:`docs/M2/TASKS.md` · 验收清单:`docs/M2/CHECKLIST.md`
 

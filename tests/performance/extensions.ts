@@ -47,6 +47,34 @@ export const BUDGETS = Object.freeze({
   hookOverheadP95Ms: 100,
 });
 
+/** Minimal report shape consumed by the executable budget gate. */
+export interface ExtensionPerformanceReport {
+  readonly runtimeAssembly: { readonly p95Ms: number };
+  readonly generationBuild: { readonly p95Ms: number };
+  readonly hookOverhead: { readonly p95Ms: number };
+}
+
+/** Returns deterministic descriptions for every exceeded M2 performance budget. */
+export function findBudgetBreaches(report: ExtensionPerformanceReport): readonly string[] {
+  const breaches: string[] = [];
+  if (report.runtimeAssembly.p95Ms > BUDGETS.runtimeAssemblyP95Ms) {
+    breaches.push(
+      `runtimeAssembly P95 ${report.runtimeAssembly.p95Ms.toFixed(2)}ms > ${BUDGETS.runtimeAssemblyP95Ms}ms`,
+    );
+  }
+  if (report.generationBuild.p95Ms > BUDGETS.generationBuildP95Ms) {
+    breaches.push(
+      `generationBuild P95 ${report.generationBuild.p95Ms.toFixed(2)}ms > ${BUDGETS.generationBuildP95Ms}ms`,
+    );
+  }
+  if (report.hookOverhead.p95Ms > BUDGETS.hookOverheadP95Ms) {
+    breaches.push(
+      `hookOverhead P95 ${report.hookOverhead.p95Ms.toFixed(2)}ms > ${BUDGETS.hookOverheadP95Ms}ms`,
+    );
+  }
+  return Object.freeze(breaches);
+}
+
 /** A no-op logger that discards every line (perf measurements are silent). */
 function silentLogger(): Logger {
   return Object.freeze({
@@ -80,6 +108,7 @@ function emptyHookRegistry(): HookRegistryView {
 function emptyMcpManager(): McpManagerView {
   return Object.freeze({
     statuses: Object.freeze([]) as readonly McpServerStatus[],
+    clientIds: Object.freeze({}),
     tools: () => Object.freeze([]),
     close: async () => {},
   });
@@ -132,17 +161,16 @@ async function reloadGeneration(runtime: ExtensionRuntime): Promise<void> {
   await runtime.reload('manual');
 }
 
-/** The Hook command line pointing at the `allow` fixture (no-op user script). */
+/** Platform-shell no-op used to exclude a user runtime's startup cost. */
 function hookCommand(): string {
-  const fixture = new URL('../fixtures/hooks/hook-runner.mjs', import.meta.url);
-  return `node "${pathToFileURL(fixture.pathname).href}" allow`;
+  return process.platform === 'win32' ? 'exit /b 0' : 'true';
 }
 
 /**
  * Runs one no-op Hook event through the runner to capture the framework tax.
  *
- * The fixture exits 0 immediately, so the measured time is almost entirely
- * spawn + stdin write + close handling — the protocol cost M2 adds per Hook.
+ * A shell built-in exits immediately, so the measurement excludes Node or any
+ * other user-program startup and captures only the protocol framework tax.
  */
 async function runNoopHook(runner: ReturnType<typeof createHookRunner>): Promise<void> {
   await runner.runEvent('PreToolUse', { cwd: process.cwd(), toolName: 'perf', input: {} });
@@ -169,7 +197,14 @@ async function measureGenerationBuild(): Promise<Measurement> {
 }
 
 /** Builds the full perf report, closing any long-lived runtime. */
-async function buildReport(): Promise<Readonly<Record<string, unknown>>> {
+async function buildReport(): Promise<
+  Readonly<
+    ExtensionPerformanceReport & {
+      readonly budgets: typeof BUDGETS;
+      readonly note: string;
+    }
+  >
+> {
   const runtimeAssembly = await measureScenario('runtimeAssembly', assembleRuntime);
   const generationBuild = await measureGenerationBuild();
 
@@ -200,21 +235,10 @@ async function main(): Promise<void> {
   try {
     const report = await buildReport();
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    const assembly = report.runtimeAssembly as { readonly p95Ms: number };
-    const build = report.generationBuild as { readonly p95Ms: number };
-    const hook = report.hookOverhead as { readonly p95Ms: number };
-    const breaches: string[] = [];
-    if (assembly.p95Ms > BUDGETS.runtimeAssemblyP95Ms) {
-      breaches.push(`runtimeAssembly P95 ${assembly.p95Ms.toFixed(2)}ms > ${BUDGETS.runtimeAssemblyP95Ms}ms`);
-    }
-    if (build.p95Ms > BUDGETS.generationBuildP95Ms) {
-      breaches.push(`generationBuild P95 ${build.p95Ms.toFixed(2)}ms > ${BUDGETS.generationBuildP95Ms}ms`);
-    }
-    if (hook.p95Ms > BUDGETS.hookOverheadP95Ms) {
-      breaches.push(`hookOverhead P95 ${hook.p95Ms.toFixed(2)}ms > ${BUDGETS.hookOverheadP95Ms}ms`);
-    }
+    const breaches = findBudgetBreaches(report);
     if (breaches.length > 0) {
-      process.stderr.write(`Performance budget breaches (non-blocking):\n${breaches.join('\n')}\n`);
+      process.stderr.write(`Performance budget breaches:\n${breaches.join('\n')}\n`);
+      process.exitCode = 1;
     }
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

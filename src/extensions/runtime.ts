@@ -9,12 +9,10 @@
  * release. Manual and watcher reloads call the same {@link ExtensionRuntime.reload}
  * method (SPEC §7).
  *
- * MCP client reuse (SPEC §7 step 4): the runtime compares per-server opaque
- * client identity tokens returned by the source. When the token is unchanged
- * the existing manager is retained with a shared ownership count; only the
- * last generation referencing a manager closes it. When the token changes a
- * new manager is built and the old one is released. Tokens never carry
- * secrets — they are stable identifiers.
+ * MCP client reuse (SPEC §7 step 4) is implemented by generation-source manager
+ * wrappers with per-server reference counts. The runtime always closes an old
+ * wrapper after its leases drain; shared clients remain alive until the last
+ * wrapper releases them.
  */
 import type { Logger } from '../lib/logger.js';
 import type { Message } from '../core/types.js';
@@ -23,7 +21,10 @@ import type { HookRunnerView } from '../core/tool-registry/types.js';
 import type { McpManagerView } from './mcp/manager.js';
 import type { SkillRegistryView } from './skills/types.js';
 import type { SessionExtensionState } from './skills/session-state.js';
-import { deactivateMissingSkills } from './skills/session-state.js';
+import {
+  appendSessionHookContext as appendHookContext,
+  deactivateMissingSkills,
+} from './skills/session-state.js';
 import {
   ReloadError,
   type ExtensionRuntime,
@@ -49,8 +50,8 @@ interface GenerationHolder {
   readonly generation: RuntimeGeneration;
   /** The MCP manager owned (or shared) by this generation. */
   readonly mcp: McpManagerView;
-  /** True when this holder owns the manager exclusively and must close it. */
-  readonly ownsMcp: boolean;
+  /** Cancels Turns pinned to this generation on forced drain or shutdown. */
+  readonly controller: AbortController;
   leaseCount: number;
   /** Resolves when every lease on this holder has been released. */
   readonly drained: Promise<void>;
@@ -92,11 +93,7 @@ export interface SessionExtensionStateController {
  * The promise resolver is captured through a mutable container so the holder
  * can resolve it when its lease count hits zero — without a non-null assertion.
  */
-function createHolder(
-  generation: RuntimeGeneration,
-  mcp: McpManagerView,
-  ownsMcp: boolean,
-): GenerationHolder {
+function createHolder(generation: RuntimeGeneration, mcp: McpManagerView): GenerationHolder {
   const resolver: { resolve: (() => void) | undefined } = { resolve: undefined };
   const drained = new Promise<void>((resolve) => {
     resolver.resolve = resolve;
@@ -105,7 +102,14 @@ function createHolder(
     const resolve = resolver.resolve;
     if (resolve !== undefined) resolve();
   };
-  return { generation, mcp, ownsMcp, leaseCount: 0, drained, resolveDrained };
+  return {
+    generation,
+    mcp,
+    controller: new AbortController(),
+    leaseCount: 0,
+    drained,
+    resolveDrained,
+  };
 }
 
 /**
@@ -138,6 +142,7 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
   readonly #options: ExtensionRuntimeOptions;
   #active: GenerationHolder | undefined;
   #pending: GenerationHolder | undefined;
+  #drainTimer: ReturnType<typeof setTimeout> | undefined;
   #nextId = 0;
   #closed = false;
 
@@ -171,12 +176,19 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
       commands: generation.commands,
       tools: generation.tools,
       extensionContext: this.#options.composeExtensionContext(generation.skills),
+      abortSignal: holder.controller.signal,
       async release(): Promise<void> {
         if (released) return;
         released = true;
         await runtime.#releaseLease(holder);
       },
     });
+  }
+
+  appendSessionHookContext(context: string): void {
+    const controller = this.#options.sessionState;
+    if (controller === undefined) return;
+    controller.replace(appendHookContext(controller.snapshot(), context));
   }
 
   async reload(reason: 'manual' | 'watch'): Promise<ReloadResult> {
@@ -241,14 +253,7 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
         mcpClientIds: snapshot.mcpClientIds,
       });
 
-      // Determine ownership: if the MCP client ids match the active generation's,
-      // the manager is shared (not owned) so it won't be closed by this holder.
-      const active = this.#active;
-      const ownsMcp =
-        active === undefined ||
-        !sameClientIds(active.generation.mcpClientIds, snapshot.mcpClientIds);
-
-      return createHolder(generation, snapshot.mcp, ownsMcp);
+      return createHolder(generation, snapshot.mcp);
     } catch (error) {
       // The candidate snapshot's MCP manager was opened by the source; if the
       // build fails we must close it so no connection leaks (SPEC §7 step 8).
@@ -262,10 +267,13 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     const controller = this.#options.sessionState;
     if (controller === undefined) return Object.freeze([]);
     const snapshot = controller.snapshot();
-    const remaining = generation.skills.list().map((summary) => {
-      const loaded = generation.skills.get(summary.name);
-      return loaded !== undefined ? { name: loaded.name, body: loaded.body } : undefined;
-    }).filter((entry): entry is { name: string; body: string } => entry !== undefined);
+    const remaining = generation.skills
+      .list()
+      .map((summary) => {
+        const loaded = generation.skills.get(summary.name);
+        return loaded !== undefined ? { name: loaded.name, body: loaded.body } : undefined;
+      })
+      .filter((entry): entry is { name: string; body: string } => entry !== undefined);
     const result = deactivateMissingSkills(snapshot, remaining);
     if (result.state !== snapshot) controller.replace(result.state);
     return result.notices;
@@ -278,43 +286,12 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     this.#pending = undefined;
     if (old === undefined) return;
 
-    // If the old generation shares the MCP manager (reuse), do not close it
-    // from the old holder — the new holder now owns it.
-    const oldOwnsMcp = old.ownsMcp && !sameClientIds(old.generation.mcpClientIds, holder.generation.mcpClientIds);
-
-    if (old.leaseCount === 0) {
-      await this.#closeHolderIfOwning(old, oldOwnsMcp);
-      old.resolveDrained();
-      return;
-    }
-
-    // Leases outstanding: wait for drain with a timeout, then force-close.
-    await this.#drainWithTimeout(old, oldOwnsMcp);
+    if (old.mcp !== holder.mcp) await this.#closeHolder(old);
+    old.resolveDrained();
   }
 
-  /** Waits for the old holder's leases to drain, force-closing on timeout. */
-  async #drainWithTimeout(old: GenerationHolder, oldOwnsMcp: boolean): Promise<void> {
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-    }, MAX_DRAIN_MS);
-    try {
-      await old.drained;
-    } finally {
-      clearTimeout(timer);
-    }
-    if (timedOut) {
-      this.#options.logger.warn('Extension generation drain timed out, forcing close', {
-        generationId: old.generation.id,
-        leaseCount: old.leaseCount,
-      });
-    }
-    await this.#closeHolderIfOwning(old, oldOwnsMcp);
-  }
-
-  /** Closes the holder's MCP manager only if it owns it (after drain). */
-  async #closeHolderIfOwning(holder: GenerationHolder, ownsMcp: boolean): Promise<void> {
-    if (!ownsMcp) return;
+  /** Releases one generation's manager wrapper after its leases drain. */
+  async #closeHolder(holder: GenerationHolder): Promise<void> {
     await this.#safeClose(holder.mcp, 'generation replaced');
   }
 
@@ -332,10 +309,43 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
   async #replacePending(holder: GenerationHolder): Promise<void> {
     const existing = this.#pending;
     this.#pending = holder;
+    this.#armDrainTimer();
     if (existing === undefined) return;
     // The superseded candidate's MCP manager is exclusive to it (never shared
     // with the active generation), so close it unconditionally.
     await this.#safeClose(existing.mcp, 'superseded by newer candidate');
+  }
+
+  /** Starts the single 30-second drain budget for the active generation. */
+  #armDrainTimer(): void {
+    if (this.#drainTimer !== undefined) return;
+    this.#drainTimer = setTimeout(async () => {
+      this.#drainTimer = undefined;
+      await this.#forceDrainActive();
+    }, MAX_DRAIN_MS);
+  }
+
+  /** Force-activates the latest candidate and closes the timed-out generation. */
+  async #forceDrainActive(): Promise<void> {
+    const old = this.#active;
+    const pending = this.#pending;
+    if (this.#closed || old === undefined || pending === undefined) return;
+    this.#pending = undefined;
+    this.#active = pending;
+    old.leaseCount = 0;
+    old.controller.abort(new Error('Extension generation drain timed out'));
+    old.resolveDrained();
+    this.#options.logger.warn('Extension generation drain timed out, forcing close', {
+      generationId: old.generation.id,
+    });
+    if (old.mcp !== pending.mcp) await this.#closeHolder(old);
+  }
+
+  /** Cancels a pending drain deadline after normal activation or shutdown. */
+  #clearDrainTimer(): void {
+    if (this.#drainTimer === undefined) return;
+    clearTimeout(this.#drainTimer);
+    this.#drainTimer = undefined;
   }
 
   /** Decrements a lease; when the holder is unreferenced, activates pending. */
@@ -351,16 +361,15 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     if (this.#active === holder && this.#pending !== undefined) {
       const pending = this.#pending;
       this.#pending = undefined;
-      // The old active holder's MCP manager is closed only if it owns it and
-      // the new pending generation uses a different client.
-      const oldOwnsMcp = holder.ownsMcp && !sameClientIds(holder.generation.mcpClientIds, pending.generation.mcpClientIds);
-      await this.#closeHolderIfOwning(holder, oldOwnsMcp);
+      this.#clearDrainTimer();
+      if (holder.mcp !== pending.mcp) await this.#closeHolder(holder);
       this.#active = pending;
     }
   }
 
   /** Closes every live holder on shutdown. */
   async #closeAll(): Promise<void> {
+    this.#clearDrainTimer();
     const holders: GenerationHolder[] = [];
     if (this.#pending !== undefined) holders.push(this.#pending);
     if (this.#active !== undefined) holders.push(this.#active);
@@ -368,7 +377,8 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     this.#active = undefined;
     await Promise.all(
       holders.map(async (holder) => {
-        if (holder.ownsMcp) await this.#safeClose(holder.mcp, 'runtime shutdown');
+        holder.controller.abort(new Error('Extension runtime closing'));
+        await this.#safeClose(holder.mcp, 'runtime shutdown');
       }),
     );
   }
@@ -378,23 +388,4 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     if (this.#active === undefined) throw new Error('ExtensionRuntime not initialized');
     return this.#active;
   }
-}
-
-/**
- * Compares two client-id maps for equality.
- *
- * Used to decide MCP client reuse: when the ids are identical the manager is
- * shared across generations; when any id differs a new manager is built.
- */
-function sameClientIds(
-  a: Readonly<Record<string, unknown>>,
-  b: Readonly<Record<string, unknown>>,
-): boolean {
-  const aKeys = Object.keys(a);
-  const bKeys = Object.keys(b);
-  if (aKeys.length !== bKeys.length) return false;
-  for (const key of aKeys) {
-    if (a[key] !== b[key]) return false;
-  }
-  return true;
 }

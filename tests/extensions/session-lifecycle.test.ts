@@ -9,7 +9,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { HookEventResult } from '../../src/core/tool-registry/types.js';
-import type { HookEvent, HookDefinition, HookRegistryView } from '../../src/extensions/hooks/types.js';
+import type {
+  HookEvent,
+  HookDefinition,
+  HookRegistryView,
+} from '../../src/extensions/hooks/types.js';
 import type {
   CommandDefinition,
   CommandRegistryView,
@@ -49,7 +53,11 @@ function tagHookRegistry(): HookRegistryView {
 function noopToolRegistry(): ToolRegistryView {
   return Object.freeze({
     getSchemas: (): readonly LlmToolDefinition[] => Object.freeze([]),
-    execute: async (): Promise<ToolResult> => ({ content: '', is_error: false, is_recoverable: false }),
+    execute: async (): Promise<ToolResult> => ({
+      content: '',
+      is_error: false,
+      is_recoverable: false,
+    }),
   });
 }
 
@@ -86,6 +94,7 @@ function createFakeRuntime(): ExtensionRuntime {
         commands: generation.commands,
         tools: generation.tools,
         extensionContext: Object.freeze([]),
+        abortSignal: new AbortController().signal,
         release: async () => {},
       });
     },
@@ -147,10 +156,7 @@ function createExtensionFixture(): ExtensionFixture {
     overrides?: Partial<Pick<CreateRuntimeOptions, 'sessionEndTimeoutMs'>>,
   ): CreateRuntimeOptions => {
     const runtime = createFakeRuntime();
-    const recorder = async (
-      event: HookEvent,
-      generationId: number,
-    ): Promise<HookEventResult> => {
+    const recorder = async (event: HookEvent, generationId: number): Promise<HookEventResult> => {
       if (sessionHook !== undefined) {
         return sessionHook(event, generationId);
       }
@@ -213,11 +219,15 @@ describe('Session lifecycle — bootstrap SessionStart / SessionEnd', () => {
     const events: string[] = [];
     const never: Promise<HookEventResult> = new Promise<HookEventResult>(() => {});
     const runtime = await createRuntime(
-      fixture.buildOptions(events, async (event) => {
-        // SessionStart resolves promptly; only SessionEnd hangs past the budget.
-        if (event === 'SessionStart') return ALLOWED;
-        return never;
-      }, { sessionEndTimeoutMs: 20 }),
+      fixture.buildOptions(
+        events,
+        async (event) => {
+          // SessionStart resolves promptly; only SessionEnd hangs past the budget.
+          if (event === 'SessionStart') return ALLOWED;
+          return never;
+        },
+        { sessionEndTimeoutMs: 20 },
+      ),
     );
     const started = Date.now();
     await runtime.close();

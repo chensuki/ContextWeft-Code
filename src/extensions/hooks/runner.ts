@@ -16,6 +16,7 @@
  *     a redacted warning and continue with the remaining Hooks.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { redactSensitive } from '../../lib/logger.js';
 import { buildHookEnvironment } from './environment.js';
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -127,10 +128,7 @@ function toErrorResult(
 }
 
 /** Resolves an exit-code 0 run into an `allowed` result with optional context. */
-function allowedFromStdout(
-  stdout: Buffer,
-  hook: HookDefinition,
-): HookRunResult {
+function allowedFromStdout(stdout: Buffer, hook: HookDefinition): HookRunResult {
   try {
     const parsed = parseStdoutJson(boundedOutput(stdout), hook);
     return parsed.context !== undefined
@@ -142,10 +140,7 @@ function allowedFromStdout(
 }
 
 /** Resolves an exit-code 2 run into a `blocked` result, or error on bad JSON. */
-function blockedFromStdout(
-  stdout: Buffer,
-  hook: HookDefinition,
-): HookRunResult {
+function blockedFromStdout(stdout: Buffer, hook: HookDefinition): HookRunResult {
   try {
     const parsed = parseStdoutJson(boundedOutput(stdout), hook);
     const reason = typeof parsed.reason === 'string' ? parsed.reason : 'blocked by hook';
@@ -159,7 +154,27 @@ function blockedFromStdout(
 interface RunState {
   timedOut: boolean;
   cancelled: boolean;
+  outputExceeded: boolean;
   stdout: Buffer;
+}
+
+/** Captures at most the remaining stdout budget and flags oversized output. */
+function captureStdout(state: RunState, chunk: Buffer, child: ChildProcess): void {
+  const remaining = MAX_HOOK_OUTPUT_BYTES - state.stdout.byteLength;
+  if (remaining > 0) {
+    state.stdout = Buffer.concat([state.stdout, chunk.subarray(0, remaining)]);
+  }
+  if (chunk.byteLength > remaining) {
+    state.outputExceeded = true;
+    terminateProcess(child);
+  }
+}
+
+/** Consumes stderr without retaining secret-bearing bytes and enforces its budget. */
+function captureStderr(state: RunState, bytes: number, child: ChildProcess): void {
+  if (bytes <= 0 || state.outputExceeded) return;
+  state.outputExceeded = bytes > MAX_HOOK_OUTPUT_BYTES;
+  if (state.outputExceeded) terminateProcess(child);
 }
 
 /** Wires the timeout + abort guards; returns the disposer used on finalize. */
@@ -199,6 +214,9 @@ function resolveOnClose(
     return toErrorResult(hook, 'timeout', `timed out after ${String(timeoutMs)}ms`);
   }
   if (state.cancelled) return toErrorResult(hook, 'cancelled', 'cancelled by abort signal');
+  if (state.outputExceeded) {
+    return toErrorResult(hook, 'invalid-output', 'exceeded the 64KiB output limit');
+  }
   if (signal !== null) return toErrorResult(hook, 'signal', 'terminated by signal');
   if (code === 0) return allowedFromStdout(state.stdout, hook);
   if (code === 2) return blockedFromStdout(state.stdout, hook);
@@ -226,11 +244,12 @@ function wireChildHandlers(
   resolve: (result: HookRunResult) => void,
   dispose: () => void,
 ): (outcome: HookRunResult) => void {
-  child.stdout?.on('data', (chunk: Buffer) => {
-    state.stdout = Buffer.concat([state.stdout, chunk]);
+  let stderrBytes = 0;
+  child.stdout?.on('data', (chunk: Buffer) => captureStdout(state, chunk, child));
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderrBytes += chunk.byteLength;
+    captureStderr(state, stderrBytes, child);
   });
-  // stderr is intentionally not surfaced: it may carry secrets and the
-  // protocol only uses exit code + stdout JSON.
   const finalize = (outcome: HookRunResult): void => {
     dispose();
     resolve(outcome);
@@ -265,12 +284,17 @@ export function runHook(
 ): Promise<HookRunResult> {
   return new Promise((resolve) => {
     const timeoutMs = hook.timeoutMs ?? defaultTimeoutMs;
-    const state: RunState = { timedOut: false, cancelled: false, stdout: Buffer.alloc(0) };
+    const state: RunState = {
+      timedOut: false,
+      cancelled: false,
+      outputExceeded: false,
+      stdout: Buffer.alloc(0),
+    };
     const child = spawnHookChild(hook, dependencies);
     const guards = armGuards(child, dependencies, timeoutMs, state);
     wireChildHandlers(child, hook, state, timeoutMs, resolve, guards.dispose);
     try {
-      child.stdin?.end(`${JSON.stringify(payload)}\n`);
+      child.stdin?.end(`${JSON.stringify(redactSensitive(payload))}\n`);
     } catch {
       // stdin already closed; close handler finalizes with the exit status.
     }
@@ -292,10 +316,7 @@ export interface HookRunnerDependencies {
  */
 export interface HookRunnerView {
   /** Runs all Hooks for an event and returns the aggregated decision. */
-  runEvent(
-    event: HookEvent,
-    payload: Omit<HookEventPayload, 'event'>,
-  ): Promise<HookEventResult>;
+  runEvent(event: HookEvent, payload: Omit<HookEventPayload, 'event'>): Promise<HookEventResult>;
 }
 
 /** Mutable accumulator for one event run. */

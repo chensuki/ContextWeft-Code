@@ -38,11 +38,14 @@ function recordingHooks(
   log?: HookEventLog[],
 ): HookRunnerView {
   return Object.freeze({
-    async runEvent(event: ToolHookEvent, payload: {
-      readonly cwd: string;
-      readonly toolName: string;
-      readonly input: unknown;
-    }): Promise<HookEventResult> {
+    async runEvent(
+      event: ToolHookEvent,
+      payload: {
+        readonly cwd: string;
+        readonly toolName: string;
+        readonly input: unknown;
+      },
+    ): Promise<HookEventResult> {
       order.push(event === 'PreToolUse' ? 'pre' : 'post');
       log?.push({ event, toolName: payload.toolName, input: payload.input });
       return results[event] ?? { context: '', warnings: [] };
@@ -60,9 +63,7 @@ function recordingTool(run?: Tool['run']): Tool {
       outputSchema: TOOL_RESULT_SCHEMA,
       source: 'builtin',
     },
-    run:
-      run ??
-      (async () => ({ content: 'ran', is_error: false, is_recoverable: false })),
+    run: run ?? (async () => ({ content: 'ran', is_error: false, is_recoverable: false })),
   };
 }
 
@@ -192,7 +193,10 @@ describe('ToolRegistryView hook pipeline (SPEC §11.2)', () => {
       spec: {
         name: 'Demo',
         description: 'Demo tool',
-        input: { jsonSchema: { type: 'object' }, parse: () => ({ success: false, message: 'bad' }) },
+        input: {
+          jsonSchema: { type: 'object' },
+          parse: () => ({ success: false, message: 'bad' }),
+        },
         outputSchema: TOOL_RESULT_SCHEMA,
         source: 'builtin',
       },
@@ -233,12 +237,41 @@ describe('ToolRegistryView hook pipeline (SPEC §11.2)', () => {
         PostToolUse: { context: '[post]', warnings: [] },
       }),
     });
-    builder.add(recordingTool(async () => ({ content: 'ran', is_error: false, is_recoverable: false })));
+    builder.add(
+      recordingTool(async () => ({ content: 'ran', is_error: false, is_recoverable: false })),
+    );
     const result = await builder.build().execute('Demo', {}, context());
 
     expect(result.is_error).toBe(false);
     // Pre context is prepended, post context appended (SPEC §11.4 concatenation order).
     expect(result.content).toBe('[pre]ran[post]');
+  });
+
+  it('redacts credentials from Hook payloads and returned context', async () => {
+    const hooksLog: HookEventLog[] = [];
+    const builder = new ToolRegistryBuilder({
+      checkPermission: () => ({ allowed: true }),
+      hooks: recordingHooks(
+        [],
+        {
+          PreToolUse: { context: 'token=pre-secret ', warnings: [] },
+          PostToolUse: { context: 'api_key=post-secret', warnings: [] },
+        },
+        hooksLog,
+      ),
+    });
+    builder.add(recordingTool());
+
+    const result = await builder
+      .build()
+      .execute('Demo', { apiKey: 'input-secret', nested: { token: 'nested-secret' } }, context());
+
+    expect(hooksLog.map((entry) => entry.input)).toEqual([
+      { apiKey: '[REDACTED]', nested: { token: '[REDACTED]' } },
+      { apiKey: '[REDACTED]', nested: { token: '[REDACTED]' } },
+    ]);
+    expect(result.content).toBe('token=[REDACTED] ranapi_key=[REDACTED]');
+    expect(result.content).not.toContain('secret');
   });
 
   it('continues with output validation when a PostToolUse hook errors (non-blocking)', async () => {

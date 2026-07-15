@@ -2,13 +2,12 @@
  * MCP server manager: connects, filters and surfaces tools from N MCP servers
  * (SPEC §10.2, §10.3).
  *
- * One {@link McpManager} owns one {@link McpClient} per enabled server. It
- * drives connection, `listTools`, allow/deny filtering and failure isolation,
- * and exposes an immutable {@link McpManagerView} the generation builder turns
- * into {@link Tool} entries via {@link createMcpTool}. The manager is the unit
- * of cleanup: {@link McpManagerView.close} tears every child transport down and,
- * for STDIO, force-kills the spawned process trees so no orphan survives.
+ * One {@link McpManager} wrapper holds one reference per enabled server. A
+ * candidate may reuse unchanged server clients from the previous wrapper;
+ * reference counting keeps shared transports alive until the last generation
+ * releases them. The manager also drives discovery, filtering and isolation.
  */
+import { createHash } from 'node:crypto';
 import type { Logger } from '../../lib/logger.js';
 import type { Tool } from '../../core/tool-registry/types.js';
 import type {
@@ -16,7 +15,7 @@ import type {
   StdioMcpServerConfig,
   StreamableHttpMcpServerConfig,
 } from '../config/types.js';
-import { resolveHeaderTemplates } from '../config/env-template.js';
+import { resolveHeaderTemplates, resolveProcessEnvTemplates } from '../config/env-template.js';
 import { createMcpTool } from './tool-adapter.js';
 import { McpClient, DEFAULT_CONNECT_TIMEOUT_MS } from './client.js';
 import {
@@ -49,10 +48,17 @@ export interface McpServerStatus {
 export interface McpManagerView {
   /** Redacted, per-server statuses in stable config order. */
   readonly statuses: readonly McpServerStatus[];
+  /** Opaque per-server identities used to verify safe connection reuse. */
+  readonly clientIds: Readonly<Record<string, unknown>>;
   /** Ready tools (already allow/deny filtered) from all `ready` servers. */
   tools(): readonly Tool[];
   /** Closes every server, force-killing any spawned process trees. */
   close(reason?: unknown): Promise<void>;
+}
+
+/** Optional reuse source for a candidate manager. */
+export interface McpManagerCreateOptions {
+  readonly reuseFrom?: McpManagerView;
 }
 
 /** Dependencies injected into the manager (keeps it testable & SDK-light). */
@@ -71,6 +77,31 @@ interface ManagedServer {
   readonly tools: readonly Tool[];
   readonly error: string | undefined;
   readonly pid: number | null;
+  readonly fingerprint: string;
+  readonly controller: AbortController | undefined;
+  readonly identity: object | undefined;
+  references: number;
+}
+
+/** Canonicalizes objects before hashing so JSON key order cannot break reuse. */
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (typeof value !== 'object' || value === null) return value;
+  const entries = Object.entries(value as Readonly<Record<string, unknown>>)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => [key, canonicalize(entry)] as const);
+  return Object.fromEntries(entries);
+}
+
+/** Hashes config plus resolved credentials without retaining reversible values. */
+function connectionFingerprint(config: McpServerConfig, env: NodeJS.ProcessEnv): string {
+  const resolvedCredentials = !config.enabled
+    ? {}
+    : config.transport === 'stdio'
+      ? resolveProcessEnvTemplates(config.env ?? {}, env)
+      : resolveHeaderTemplates(config.headers ?? {}, env);
+  const material = JSON.stringify(canonicalize({ config, resolvedCredentials }));
+  return createHash('sha256').update(material).digest('hex');
 }
 
 /** Custom error raised when allow/deny references a non-existent tool. */
@@ -80,9 +111,7 @@ export class McpToolFilterError extends Error {
   readonly kind: 'allowTools' | 'denyTools';
 
   constructor(serverId: string, kind: 'allowTools' | 'denyTools', missing: readonly string[]) {
-    super(
-      `MCP server "${serverId}" ${kind} references unknown tools: ${missing.join(', ')}`,
-    );
+    super(`MCP server "${serverId}" ${kind} references unknown tools: ${missing.join(', ')}`);
     this.name = 'McpToolFilterError';
     this.serverId = serverId;
     this.missing = missing;
@@ -112,11 +141,13 @@ export function filterMcpTools(
 
   if (allowTools !== undefined) {
     const missing = allowTools.filter((name) => !known.has(name));
-    if (missing.length > 0) return { error: new McpToolFilterError(serverId, 'allowTools', missing) };
+    if (missing.length > 0)
+      return { error: new McpToolFilterError(serverId, 'allowTools', missing) };
   }
   if (denyTools !== undefined) {
     const missing = denyTools.filter((name) => !known.has(name));
-    if (missing.length > 0) return { error: new McpToolFilterError(serverId, 'denyTools', missing) };
+    if (missing.length > 0)
+      return { error: new McpToolFilterError(serverId, 'denyTools', missing) };
   }
 
   const allowSet = allowTools !== undefined ? new Set(allowTools) : undefined;
@@ -136,17 +167,20 @@ function buildStdioClient(
   dependencies: McpManagerDependencies,
   abortSignal: AbortSignal,
 ): { readonly client: McpClient; readonly pid: () => number | null } {
+  const resolvedEnv = resolveProcessEnvTemplates(config.env ?? {}, dependencies.env ?? process.env);
+  const resolvedConfig: StdioMcpServerConfig = {
+    ...config,
+    ...(Object.keys(resolvedEnv).length > 0 ? { env: resolvedEnv } : {}),
+  };
   const transport = createStdioTransport({
     serverId,
-    config,
+    config: resolvedConfig,
     logger: dependencies.logger,
     ...(dependencies.env !== undefined ? { parentEnv: dependencies.env } : {}),
   });
   const client = new McpClient({
     transport,
-    ...(config.connectTimeoutMs !== undefined
-      ? { connectTimeoutMs: config.connectTimeoutMs }
-      : {}),
+    ...(config.connectTimeoutMs !== undefined ? { connectTimeoutMs: config.connectTimeoutMs } : {}),
     abortSignal,
   });
   return { client, pid: () => client.pid };
@@ -163,6 +197,59 @@ function buildLocalTools(
   );
 }
 
+/** Creates a ready shared-server record with one manager reference. */
+function readyServer(input: {
+  readonly id: string;
+  readonly config: McpServerConfig;
+  readonly client: McpClient;
+  readonly tools: readonly Tool[];
+  readonly pid: number | null;
+  readonly fingerprint: string;
+  readonly controller: AbortController;
+}): ManagedServer {
+  return {
+    ...input,
+    state: 'ready',
+    error: undefined,
+    identity: Object.freeze({}),
+    references: 1,
+  };
+}
+
+/** Creates an isolated error status after its failed client has been closed. */
+function failedServer(
+  id: string,
+  config: McpServerConfig,
+  fingerprint: string,
+  error: unknown,
+): ManagedServer {
+  const message = error instanceof Error ? error.message : 'MCP server failed to connect';
+  return {
+    id,
+    config,
+    state: 'error',
+    client: undefined,
+    tools: [],
+    error: message,
+    pid: null,
+    fingerprint,
+    controller: undefined,
+    identity: undefined,
+    references: 0,
+  };
+}
+
+/** Closes one partially connected client without exposing transport details. */
+async function closeFailedClient(
+  client: McpClient,
+  controller: AbortController,
+  pid: number | null,
+): Promise<void> {
+  if (pid !== null) terminateProcessTree(pid);
+  controller.abort(new Error('MCP connection failed'));
+  await client.close().catch(() => undefined);
+}
+
 /**
  * Connects one server, records its outcome and never throws (SPEC §10.3).
  *
@@ -173,26 +260,40 @@ function buildLocalTools(
 async function connectOne(
   server: { readonly id: string; readonly config: McpServerConfig },
   dependencies: McpManagerDependencies,
-  abortSignal: AbortSignal,
+  fingerprint: string,
 ): Promise<ManagedServer> {
   const { id, config } = server;
   if (!config.enabled) {
-    return { id, config, state: 'disabled', client: undefined, tools: [], error: undefined, pid: null };
+    return {
+      id,
+      config,
+      state: 'disabled',
+      client: undefined,
+      tools: [],
+      error: undefined,
+      pid: null,
+      fingerprint,
+      controller: undefined,
+      identity: undefined,
+      references: 0,
+    };
   }
+  const controller = new AbortController();
   if (config.transport === 'stdio') {
-    return connectStdio({ id, config }, dependencies, abortSignal);
+    return connectStdio({ id, config }, dependencies, controller, fingerprint);
   }
-  return connectHttp({ id, config }, dependencies, abortSignal);
+  return connectHttp({ id, config }, dependencies, controller, fingerprint);
 }
 
 /** STDIO-specific connect path; isolates failure to one server. */
 async function connectStdio(
   server: { readonly id: string; readonly config: StdioMcpServerConfig },
   dependencies: McpManagerDependencies,
-  abortSignal: AbortSignal,
+  controller: AbortController,
+  fingerprint: string,
 ): Promise<ManagedServer> {
   const { id, config } = server;
-  const built = buildStdioClient(id, config, dependencies, abortSignal);
+  const built = buildStdioClient(id, config, dependencies, controller.signal);
   const client = built.client;
   try {
     await client.connect();
@@ -200,15 +301,22 @@ async function connectStdio(
     const filtered = filterMcpTools(id, discovered, config.allowTools, config.denyTools);
     if ('error' in filtered) throw filtered.error;
     const tools = buildLocalTools(id, filtered.kept, client);
-    return { id, config, state: 'ready', client, tools, error: undefined, pid: built.pid() };
+    return readyServer({
+      id,
+      config,
+      client,
+      tools,
+      pid: built.pid(),
+      fingerprint,
+      controller,
+    });
   } catch (error) {
     // Isolate the failure: close this client only, leave siblings alone. The
     // process tree is force-killed so a half-initialized server cannot linger.
     const pid = built.pid();
-    if (pid !== null) terminateProcessTree(pid);
-    await client.close().catch(() => undefined);
-    const message = error instanceof Error ? error.message : 'MCP server failed to connect';
-    return { id, config, state: 'error', client: undefined, tools: [], error: message, pid: null };
+    await closeFailedClient(client, controller, pid);
+    if (error instanceof McpToolFilterError) throw error;
+    return failedServer(id, config, fingerprint, error);
   }
 }
 
@@ -233,9 +341,7 @@ function buildHttpClient(
   });
   return new McpClient({
     transport,
-    ...(config.connectTimeoutMs !== undefined
-      ? { connectTimeoutMs: config.connectTimeoutMs }
-      : {}),
+    ...(config.connectTimeoutMs !== undefined ? { connectTimeoutMs: config.connectTimeoutMs } : {}),
     abortSignal,
   });
 }
@@ -244,23 +350,32 @@ function buildHttpClient(
 async function connectHttp(
   server: { readonly id: string; readonly config: StreamableHttpMcpServerConfig },
   dependencies: McpManagerDependencies,
-  abortSignal: AbortSignal,
+  controller: AbortController,
+  fingerprint: string,
 ): Promise<ManagedServer> {
   const { id, config } = server;
-  const client = buildHttpClient(id, config, dependencies, abortSignal);
+  const client = buildHttpClient(id, config, dependencies, controller.signal);
   try {
     await client.connect();
     const discovered = await client.listTools();
     const filtered = filterMcpTools(id, discovered, config.allowTools, config.denyTools);
     if ('error' in filtered) throw filtered.error;
     const tools = buildLocalTools(id, filtered.kept, client);
-    return { id, config, state: 'ready', client, tools, error: undefined, pid: null };
+    return readyServer({
+      id,
+      config,
+      client,
+      tools,
+      pid: null,
+      fingerprint,
+      controller,
+    });
   } catch (error) {
     // Isolate the failure: close this client only, leave siblings alone. There
     // is no process tree for HTTP; closing the transport is sufficient cleanup.
-    await client.close().catch(() => undefined);
-    const message = error instanceof Error ? error.message : 'MCP server failed to connect';
-    return { id, config, state: 'error', client: undefined, tools: [], error: message, pid: null };
+    await closeFailedClient(client, controller, null);
+    if (error instanceof McpToolFilterError) throw error;
+    return failedServer(id, config, fingerprint, error);
   }
 }
 
@@ -287,35 +402,65 @@ function toStatus(server: ManagedServer): McpServerStatus {
 export async function createMcpManager(
   configs: Readonly<Record<string, McpServerConfig>>,
   dependencies: McpManagerDependencies,
+  options: McpManagerCreateOptions = {},
 ): Promise<McpManagerView> {
-  const controller = new AbortController();
   const entries = Object.entries(configs);
   const servers: ManagedServer[] = [];
-  for (const entry of entries) {
-    const [id, config] = entry;
-    servers.push(await connectOne({ id, config }, dependencies, controller.signal));
+  const reusable = options.reuseFrom instanceof McpManager ? options.reuseFrom : undefined;
+  try {
+    for (const [id, config] of entries) {
+      const fingerprint = connectionFingerprint(config, dependencies.env ?? process.env);
+      const reused = reusable?.reuseServer(id, fingerprint);
+      servers.push(reused ?? (await connectOne({ id, config }, dependencies, fingerprint)));
+    }
+  } catch (error) {
+    await new McpManager(servers, dependencies.logger).close('candidate creation failed');
+    throw error;
   }
-  return new McpManager(servers, controller, dependencies.logger);
+  return new McpManager(servers, dependencies.logger);
 }
 
 /**
- * Concrete manager view. Holds the connected clients and the shared shutdown
- * controller; {@link close} is idempotent and force-kills STDIO process trees.
+ * Concrete manager view. Holds references to connected clients; {@link close}
+ * is idempotent and the final reference force-kills STDIO process trees.
  */
 class McpManager implements McpManagerView {
   readonly #servers: readonly ManagedServer[];
-  readonly #controller: AbortController;
   readonly #logger: Logger;
   #closed = false;
 
-  constructor(servers: readonly ManagedServer[], controller: AbortController, logger: Logger) {
+  constructor(servers: readonly ManagedServer[], logger: Logger) {
     this.#servers = servers;
-    this.#controller = controller;
     this.#logger = logger;
   }
 
   get statuses(): readonly McpServerStatus[] {
     return this.#servers.map(toStatus);
+  }
+
+  get clientIds(): Readonly<Record<string, unknown>> {
+    return Object.freeze(
+      Object.fromEntries(
+        this.#servers.flatMap((server) =>
+          server.identity === undefined ? [] : [[server.id, server.identity] as const],
+        ),
+      ),
+    );
+  }
+
+  /** Acquires one reference to an unchanged ready server for a candidate manager. */
+  reuseServer(id: string, fingerprint: string): ManagedServer | undefined {
+    if (this.#closed) return undefined;
+    const server = this.#servers.find(
+      (entry) =>
+        entry.id === id &&
+        entry.fingerprint === fingerprint &&
+        entry.state === 'ready' &&
+        entry.client !== undefined,
+    );
+    if (server === undefined) return undefined;
+    server.references += 1;
+    return server;
   }
 
   tools(): readonly Tool[] {
@@ -330,21 +475,20 @@ class McpManager implements McpManagerView {
     if (this.#closed) return;
     this.#closed = true;
     const detail = reason instanceof Error ? reason.message : 'shutdown';
-    this.#controller.abort(reason ?? new Error('MCP manager closing'));
-    await Promise.all(
-      this.#servers.map((server) => this.#closeServer(server, detail)),
-    );
+    await Promise.all(this.#servers.map((server) => this.#closeServer(server, detail)));
   }
 
   /** Closes one server's client and force-kills its STDIO process tree. */
   async #closeServer(server: ManagedServer, detail: string): Promise<void> {
-    if (server.client !== undefined) {
-      try {
-        await server.client.close();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'close failed';
-        this.#logger.warn(`MCP server "${server.id}" close error during ${detail}`, { message });
-      }
+    if (server.client === undefined) return;
+    server.references = Math.max(0, server.references - 1);
+    if (server.references > 0) return;
+    server.controller?.abort(new Error('MCP manager closing'));
+    try {
+      await server.client.close();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'close failed';
+      this.#logger.warn(`MCP server "${server.id}" close error during ${detail}`, { message });
     }
     if (server.pid !== null) terminateProcessTree(server.pid);
   }

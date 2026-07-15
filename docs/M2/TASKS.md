@@ -3,6 +3,9 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` (recommended)
 > or `executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax
 > for tracking.
+>
+> 本文件是开工时冻结的实施步骤，不作为完成度台账回填；实际完成证据以
+> `docs/M2/CHECKLIST.md` 和 `docs/M2/HANDOFF.md` 为准。
 
 **Goal:** 在 TypeScript CLI 中交付 Slash Command、`SKILL.md`、MCP STDIO/Streamable HTTP
 和安全 Hook，并保证热重载与 Agent Turn 的 generation 一致性。

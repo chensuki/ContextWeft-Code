@@ -62,6 +62,8 @@ export interface TurnLease {
   readonly tools: ToolRegistryView;
   /** Extension context (skill catalog + active bodies) for this Turn. */
   readonly extensionContext: readonly Message[];
+  /** Aborts when the pinned generation exceeds its drain budget or closes. */
+  readonly abortSignal: AbortSignal;
   /** Releases the lease, allowing a pending generation to activate. */
   release(): Promise<void>;
 }
@@ -93,6 +95,8 @@ export interface ExtensionRuntime {
   readonly currentGeneration: RuntimeGeneration;
   /** Pins the current generation for one Agent Turn. */
   beginTurn(): TurnLease;
+  /** Persists redacted SessionStart Hook context for subsequent Turns. */
+  appendSessionHookContext?(context: string): void;
   /** Builds and (when possible) activates a candidate generation. */
   reload(reason: 'manual' | 'watch'): Promise<ReloadResult>;
   /** Tears down the runtime, closing every MCP client and cancelling work. */

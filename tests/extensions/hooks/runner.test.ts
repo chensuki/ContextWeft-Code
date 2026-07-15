@@ -32,10 +32,7 @@ async function makeCwd(): Promise<string> {
 }
 
 /** Builds a Hook that invokes the fixture under `node` via the platform shell. */
-function hook(
-  mode: string,
-  overrides: Partial<HookDefinition> = {},
-): HookDefinition {
+function hook(mode: string, overrides: Partial<HookDefinition> = {}): HookDefinition {
   const id = overrides.id ?? mode;
   const command = `"${process.execPath}" "${FIXTURE}" ${mode}`;
   return {
@@ -132,11 +129,23 @@ describe('runHook bounded execution', () => {
         event: 'PreToolUse',
         cwd: process.cwd(),
         toolName: 'mcp__github__search',
-        input: { query: 'example' },
+        input: { query: 'example', apiKey: 'must-not-reach-child' },
       },
       deps(),
     );
-    expect(result).toEqual({ status: 'allowed', context: 'event=PreToolUse' });
+    expect(result).toEqual({ status: 'allowed', context: 'event=PreToolUse;apiKey=[REDACTED]' });
+  });
+
+  it.each([
+    'oversized-stdout',
+    'oversized-stderr',
+  ])('terminates %s and reports an output-limit error', async (mode) => {
+    const result = await runHook(hook(mode), { event: 'PreToolUse', ...preUsePayload() }, deps());
+
+    expect(result.status).toBe('error');
+    if (result.status !== 'error') throw new Error('unreachable');
+    expect(result.error.kind).toBe('invalid-output');
+    expect(result.error.message).toContain('output limit');
   });
 
   it('terminates the child on timeout and reports a redacted timeout error', async () => {
@@ -162,9 +171,7 @@ describe('runHook bounded execution', () => {
 
   it('terminates the child on AbortSignal and reports a cancelled error', async () => {
     const d = deps();
-    const command = `"${process.execPath}" -e ${JSON.stringify(
-      'setTimeout(()=>{},2000)',
-    )}`;
+    const command = `"${process.execPath}" -e ${JSON.stringify('setTimeout(()=>{},2000)')}`;
     const pending = runHook(
       { id: 'hangs', event: 'PreToolUse', command, order: 0, timeoutMs: 5000 },
       { event: 'PreToolUse', ...preUsePayload() },

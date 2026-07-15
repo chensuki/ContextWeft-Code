@@ -29,6 +29,7 @@ describe('createSessionExtensionState', () => {
     const state = createSessionExtensionState();
     expect(state.activeSkillNames).toEqual([]);
     expect(state.sessionContext).toEqual([]);
+    expect(state.hookContext).toEqual([]);
   });
 
   it('returns a frozen state object', () => {
@@ -36,6 +37,28 @@ describe('createSessionExtensionState', () => {
     expect(Object.isFrozen(state)).toBe(true);
     expect(Object.isFrozen(state.activeSkillNames)).toBe(true);
     expect(Object.isFrozen(state.sessionContext)).toBe(true);
+    expect(Object.isFrozen(state.hookContext)).toBe(true);
+  });
+
+  it('appends redacted SessionStart context without changing Skill alignment', async () => {
+    const stateModule = await import('../../../src/extensions/skills/session-state.js');
+    expect(stateModule).toHaveProperty('appendSessionHookContext');
+    const append = (
+      stateModule as unknown as {
+        appendSessionHookContext(
+          state: ReturnType<typeof createSessionExtensionState>,
+          context: string,
+        ): ReturnType<typeof createSessionExtensionState>;
+      }
+    ).appendSessionHookContext;
+
+    const before = createSessionExtensionState();
+    const next = append(before, 'token=session-secret');
+
+    expect(next.hookContext).toEqual(['token=[REDACTED]']);
+    expect(next.activeSkillNames).toEqual([]);
+    expect(next.sessionContext).toEqual([]);
+    expect(before.hookContext).toEqual([]);
   });
 });
 
@@ -68,12 +91,16 @@ describe('activateSkill', () => {
 
   it('keeps activation immutable on an over-limit request', () => {
     const skills: readonly FixtureSkill[] = Array.from({ length: 9 }, (_, index) =>
-      makeSkill({ name: `skill-${index}`, description: `Skill ${index}`, root: `/fixture/skill-${index}`, body: `Body ${index}` }),
+      makeSkill({
+        name: `skill-${index}`,
+        description: `Skill ${index}`,
+        root: `/fixture/skill-${index}`,
+        body: `Body ${index}`,
+      }),
     );
-    const before = skills.slice(0, MAX_ACTIVE_SKILLS).reduce(
-      (state, skill) => activateSkill(state, skill),
-      createSessionExtensionState(),
-    );
+    const before = skills
+      .slice(0, MAX_ACTIVE_SKILLS)
+      .reduce((state, skill) => activateSkill(state, skill), createSessionExtensionState());
     const overflow = skills[MAX_ACTIVE_SKILLS] ?? makeSkill();
     expect(() => activateSkill(before, overflow)).toThrow(/8/);
     // The over-limit request must not have mutated the original state.
@@ -133,7 +160,10 @@ describe('disableSkill', () => {
   it('keeps the remaining skills aligned after removing one', () => {
     const a: FixtureSkill = makeSkill({ name: 'a', root: '/fixture/a', body: 'A body' });
     const b: FixtureSkill = makeSkill({ name: 'b', root: '/fixture/b', body: 'B body' });
-    const state = [a, b].reduce((s, skill) => activateSkill(s, skill), createSessionExtensionState());
+    const state = [a, b].reduce(
+      (s, skill) => activateSkill(s, skill),
+      createSessionExtensionState(),
+    );
     const next = disableSkill(state, 'a');
     expect(next.activeSkillNames).toEqual(['b']);
     expect(next.sessionContext).toEqual(['B body']);

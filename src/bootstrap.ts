@@ -24,7 +24,10 @@ import { loadExtensionConfig, type ExtensionConfigPaths } from './extensions/con
 import { createExtensionWatcher, type ExtensionWatcher } from './extensions/config/watcher.js';
 import { createCommandRegistry } from './extensions/commands/registry.js';
 import { createHookRegistry } from './extensions/hooks/loader.js';
-import { createHookRunner, type HookRunnerView as ExtensionHookRunnerView } from './extensions/hooks/runner.js';
+import {
+  createHookRunner,
+  type HookRunnerView as ExtensionHookRunnerView,
+} from './extensions/hooks/runner.js';
 import type { HookEvent, HookRegistryView } from './extensions/hooks/types.js';
 import { createMcpManager } from './extensions/mcp/manager.js';
 import { loadSkills } from './extensions/skills/loader.js';
@@ -37,13 +40,9 @@ import {
 import { createUseSkillTool } from './extensions/skills/use-skill-tool.js';
 import type { SkillRegistryView } from './extensions/skills/types.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
-import type {
-  ExtensionRuntime,
-  GenerationSnapshot,
-  GenerationSource,
-} from './extensions/types.js';
+import type { ExtensionRuntime, GenerationSnapshot, GenerationSource } from './extensions/types.js';
 import type { Logger, LogLevel } from './lib/logger.js';
-import { createLogger } from './lib/logger.js';
+import { createLogger, redactSensitive } from './lib/logger.js';
 import { loadLlmConfig } from './llm/config.js';
 import { ConfigError } from './llm/errors.js';
 import { createLlmClient } from './llm/factory.js';
@@ -216,7 +215,11 @@ class RuntimeImpl implements Runtime {
   async start(): Promise<void> {
     const generation = this.extensions.currentGeneration;
     try {
-      await this.#runSessionHook('SessionStart', generation.id);
+      const result = await this.#runSessionHook('SessionStart', generation.id);
+      const context = redactSensitive(result.context);
+      if (typeof context === 'string' && context.length > 0) {
+        this.extensions.appendSessionHookContext?.(context);
+      }
     } catch (error) {
       // SessionStart errors are best-effort (SPEC §11.3): log and continue.
       this.#logger.warn('SessionStart hook failed', { error: summarize(error) });
@@ -269,7 +272,10 @@ async function buildExtensionRuntime(
   logger: Logger,
   cwd: string,
   homeDir: string,
-): Promise<{ readonly extensions: ExtensionRuntime; readonly watcher: ExtensionWatcher | undefined }> {
+): Promise<{
+  readonly extensions: ExtensionRuntime;
+  readonly watcher: ExtensionWatcher | undefined;
+}> {
   const paths = resolveConfigPaths(homeDir, cwd);
   const session = createSessionExtensionController();
 
@@ -344,11 +350,12 @@ function createDiskGenerationSource(
   env: NodeJS.ProcessEnv,
   logger: Logger,
 ): GenerationSource {
+  let reusableMcp: Awaited<ReturnType<typeof createMcpManager>> | undefined;
   return {
     async load(): Promise<GenerationSnapshot> {
       const resolved = await loadExtensionConfig({ paths });
       const config = resolved.config;
-      const [commands, skills, mcp] = await Promise.all([
+      const [commands, skills] = await Promise.all([
         createCommandRegistry({
           userCommands: paths.userCommands,
           projectCommands: paths.projectCommands,
@@ -358,16 +365,21 @@ function createDiskGenerationSource(
           userSkills: paths.userSkills,
           projectSkills: paths.projectSkills,
         }),
-        createMcpManager(config.mcpServers, { logger, env }),
       ]);
       const hooks = createHookRegistry(config.hooks);
+      const mcp = await createMcpManager(
+        config.mcpServers,
+        { logger, env },
+        { ...(reusableMcp !== undefined ? { reuseFrom: reusableMcp } : {}) },
+      );
+      reusableMcp = mcp;
       return Object.freeze({
         commands,
         skills,
         hooks,
         mcp,
         mcpTools: mcp.tools(),
-        mcpClientIds: Object.freeze({}) as Readonly<Record<string, unknown>>,
+        mcpClientIds: mcp.clientIds,
       });
     },
   };
