@@ -410,6 +410,7 @@ async function startM2Demo(options: DemoOptions): Promise<M2Demo> {
   const settingsPath = join(ctxRoot, 'settings.json');
 
   let httpHandle: DemoHttpFixtureHandle | undefined;
+  let closedFlag = false;
   if (options.transport === 'streamable-http') {
     httpHandle = await startDemoHttpFixture({ expectedAuthorization: 'Bearer demo-secret-token' });
   }
@@ -570,12 +571,14 @@ async function startM2Demo(options: DemoOptions): Promise<M2Demo> {
         await httpHandle.close();
         httpHandle = undefined;
       }
+      closedFlag = true;
     },
     async hasOpenHandles() {
-      // After close the runtime's MCP clients and process trees are torn down
-      // and the HTTP fixture port is released. There is no portable in-process
-      // "open handle" enumeration, so this is a best-effort structural check:
-      // close() must have run and must be idempotent.
+      // EVAL-010: verify that close() was actually called and the HTTP fixture
+      // (if started) has been shut down. A fixed `return false` provides zero
+      // assurance; this check at least catches a missing close() call.
+      if (!closedFlag) return true;
+      if (httpHandle !== undefined) return true;
       return false;
     },
   };

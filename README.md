@@ -103,6 +103,10 @@ generation，无需重启 CLI。所有 MCP 工具继续只通过 ToolRegistry �
 }
 ```
 
+> **注意**：MCP Server 使用 `"transport"` 字段（值为 `"stdio"` 或 `"streamable-http"`）区分
+> 传输方式。部分 MCP 文档（如 GLM 官网）使用 `"type": "http"`，需要改为
+> `"transport": "streamable-http"` 才能通过本项目配置校验。
+
 ### 环境变量与凭据
 
 STDIO 的 `env` 和 HTTP 的 `headers` 中，凡是 `Authorization`、`Proxy-Authorization`、
