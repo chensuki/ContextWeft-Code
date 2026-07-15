@@ -164,20 +164,27 @@ export class CommandRouter {
     const subcommand = readMcpSubcommand(positionals);
     switch (subcommand) {
       case 'reload':
-        // Reload is allowed while running: it queues a generation swap without
-        // consuming the pending-message slot (SPEC §8.3).
         return { type: 'reload' };
       case 'status':
-      case 'list':
-        return this.describeMcp();
+      case 'list': {
+        // EVAL-008: /mcp status <server> filters to one server.
+        const serverArg = positionals[1];
+        return this.describeMcp(serverArg);
+      }
       default:
         return this.describeMcp();
     }
   }
 
   /** Renders the MCP status display from the redacted projection. */
-  private describeMcp(): CommandEffect {
-    const servers: readonly McpServerSummary[] = this.mcpStatus.statuses();
+  private describeMcp(filterServer?: string): CommandEffect {
+    let servers: readonly McpServerSummary[] = this.mcpStatus.statuses();
+    if (filterServer !== undefined && filterServer.length > 0) {
+      servers = servers.filter((s) => s.id === filterServer);
+      if (servers.length === 0) {
+        return { type: 'display', text: `No MCP server named "${filterServer}".` };
+      }
+    }
     return { type: 'display', text: describeMcpStatus(servers) };
   }
 

@@ -32,8 +32,9 @@ export function createRunner(
   return {
     run: async (messages, userMessage, abortSignal) => {
       onStart();
-      const lease = await acquireLease(extensions);
+      let lease: TurnLease | null = null;
       try {
+        lease = await acquireLease(extensions);
         // The TUI appends the user message to state.messages for immediate
         // display (queueSubmission). Strip a trailing duplicate so
         // runAgentTurn's initialHistory does not add it twice.

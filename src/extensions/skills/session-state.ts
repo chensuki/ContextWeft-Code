@@ -127,20 +127,29 @@ export function deactivateMissingSkills(
   state: SessionExtensionState,
   remaining: readonly SkillActivation[],
 ): DeactivationResult {
-  const remainingNames = new Set(remaining.map((skill) => skill.name));
+  const remainingByName = new Map(remaining.map((skill) => [skill.name, skill]));
   const keptNames: string[] = [];
   const keptBodies: string[] = [];
   const notices: string[] = [];
-  state.activeSkillNames.forEach((name, index) => {
-    if (remainingNames.has(name)) {
+  state.activeSkillNames.forEach((name) => {
+    const fresh = remainingByName.get(name);
+    if (fresh !== undefined) {
       keptNames.push(name);
-      keptBodies.push(state.sessionContext[index] as string);
+      // EVAL-003: refresh the body from the new generation so that a same-named
+      // Skill whose content changed after reload uses the new body.
+      keptBodies.push(fresh.body);
     } else {
       notices.push(`Skill "${name}" deactivated: no longer available after reload`);
     }
   });
   if (notices.length === 0) {
-    return { state, notices: Object.freeze([]) };
+    // Even without deactivations, bodies may have changed — rebuild if different.
+    const bodiesChanged = keptBodies.some((body, i) => body !== state.sessionContext[i]);
+    if (!bodiesChanged) return { state, notices: Object.freeze([]) };
+    return {
+      state: freezeState(keptNames, keptBodies, state.hookContext),
+      notices: Object.freeze([]),
+    };
   }
   return {
     state: freezeState(keptNames, keptBodies, state.hookContext),
