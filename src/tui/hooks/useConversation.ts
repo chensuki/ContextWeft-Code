@@ -6,6 +6,7 @@ import {
   completeConversation,
   createConversationState,
   queueSubmission,
+  settleReload,
 } from '../conversation-state.js';
 
 interface ConversationRefs {
@@ -13,6 +14,7 @@ interface ConversationRefs {
   readonly controller: { current: AbortController | null };
   readonly mounted: { current: boolean };
   readonly start: { current: (message: string) => Promise<void> };
+  readonly settleReload: { current: () => Promise<readonly string[]> };
 }
 
 export interface ConversationRunner {
@@ -21,8 +23,18 @@ export interface ConversationRunner {
     userMessage: string,
     abortSignal: AbortSignal,
   ): Promise<AgentTurnResult>;
+  /**
+   * Activates a pending generation after the active lease released and returns
+   * the deferred reload notices (SPEC §5.3). Called only when a reload is
+   * pending. Returns an empty list when there is nothing to report.
+   */
+  settleReload(): Promise<readonly string[]>;
 }
 
+/**
+ * Drives one turn and, on completion, sequences the SPEC §5.3 post-turn order:
+ * finish → activate pending reload (settle notices) → consume pending message.
+ */
 async function runConversationTurn(
   runner: ConversationRunner,
   refs: ConversationRefs,
@@ -39,21 +51,47 @@ async function runConversationTurn(
       result.status === 'failed'
         ? { ...transition.state, notice: result.error?.message ?? 'Turn failed' }
         : transition.state;
+    if (transition.effect.type === 'activate-reload') {
+      update({ ...next, status: 'running' });
+      await applyPendingReload(refs, update);
+      return;
+    }
     update(next);
     if (transition.effect.type === 'start') await refs.start.current(transition.effect.message);
   } catch (error) {
     const transition = completeConversation(refs.state.current, refs.state.current.messages);
-    update({ ...transition.state, notice: error instanceof Error ? error.message : String(error) });
+    update({
+      ...transition.state,
+      notice: error instanceof Error ? error.message : String(error),
+    });
     if (transition.effect.type === 'start') await refs.start.current(transition.effect.message);
   } finally {
     if (refs.controller.current === controller) refs.controller.current = null;
   }
 }
 
+/** Activates the pending generation, then consumes the pending message. */
+async function applyPendingReload(
+  refs: ConversationRefs,
+  update: (next: ConversationState) => void,
+): Promise<void> {
+  let notices: readonly string[] = [];
+  try {
+    notices = await refs.settleReload.current();
+  } catch (error) {
+    notices = [error instanceof Error ? error.message : 'Reload failed'];
+  }
+  if (!refs.mounted.current) return;
+  const transition = settleReload(refs.state.current, notices);
+  update(transition.state);
+  if (transition.effect.type === 'start') await refs.start.current(transition.effect.message);
+}
+
 /** Owns conversation history, cancellation, and the single pending-message slot. */
 export function useConversation(runner: ConversationRunner): {
   readonly state: ConversationState;
   readonly submit: (message: string) => void;
+  readonly update: (next: ConversationState) => void;
   readonly cancel: () => void;
 } {
   const [state, setState] = useState(createConversationState);
@@ -61,19 +99,33 @@ export function useConversation(runner: ConversationRunner): {
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const startRef = useRef<(message: string) => Promise<void>>(async () => undefined);
-  const refs = { state: stateRef, controller: controllerRef, mounted: mountedRef, start: startRef };
-  const update = useCallback((next: ConversationState) => {
+  const settleRef = useRef<() => Promise<readonly string[]>>(async () => []);
+  const refs = {
+    state: stateRef,
+    controller: controllerRef,
+    mounted: mountedRef,
+    start: startRef,
+    settleReload: settleRef,
+  };
+  const updateState = useCallback((next: ConversationState) => {
     stateRef.current = next;
     if (mountedRef.current) setState(next);
   }, []);
-  startRef.current = (message) => runConversationTurn(runner, refs, update, message);
+  startRef.current = (message) => runConversationTurn(runner, refs, updateState, message);
+  settleRef.current = () => runner.settleReload();
   const submit = useCallback(
     (message: string) => {
       const transition = queueSubmission(stateRef.current, message);
-      update(transition.state);
+      updateState(transition.state);
       if (transition.effect.type === 'start') void startRef.current(transition.effect.message);
     },
-    [update],
+    [updateState],
+  );
+  const update = useCallback(
+    (next: ConversationState) => {
+      updateState(next);
+    },
+    [updateState],
   );
   const cancel = useCallback(
     () => controllerRef.current?.abort(new Error('Cancelled by user')),
@@ -86,5 +138,5 @@ export function useConversation(runner: ConversationRunner): {
     },
     [],
   );
-  return { state, submit, cancel };
+  return { state, submit, update, cancel };
 }

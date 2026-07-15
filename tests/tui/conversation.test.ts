@@ -1,16 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { ToolRegistryBuilder } from '../../src/core/tool-registry/index.js';
 import type { Message } from '../../src/core/types.js';
+import type { ExtensionRuntime, RuntimeGeneration, TurnLease } from '../../src/extensions/types.js';
 import { appendMultiline } from '../../src/tui/components/InputBox.js';
 import { MessageView } from '../../src/tui/components/Message.js';
 import {
+  clearConversation,
   completeConversation,
   createConversationState,
   queueSubmission,
+  requestReload,
+  settleReload,
+  showDisplay,
   summarizeSession,
 } from '../../src/tui/conversation-state.js';
 import { reduceUiEvent } from '../../src/tui/hooks/useAgentTurn.js';
 import { type AgentRunnerDependencies, createRunner } from '../../src/tui/runner.js';
+
+/** A minimal RuntimeGeneration placeholder for stub runtimes. */
+const STUB_GENERATION: RuntimeGeneration = {
+  id: 1,
+  commands: { list: () => [], get: () => undefined },
+  skills: { list: () => [], get: () => undefined },
+  tools: new ToolRegistryBuilder({ checkPermission: () => ({ allowed: true }) }).build(),
+  hooks: { forEvent: () => [], isEmpty: () => true },
+  mcpStatus: [],
+  mcpClientIds: {},
+};
 
 describe('conversation state', () => {
   it('settles transient UI state after an Agent Turn completes', async () => {
@@ -66,6 +82,146 @@ describe('conversation state', () => {
     expect(completed.effect).toEqual({ type: 'start', message: 'second' });
     expect(completed.state).toMatchObject({ status: 'running', pendingMessage: null });
     expect(completed.state.messages).toEqual(messages);
+  });
+
+  it('queues a reload without occupying the pending-message slot', () => {
+    const running = queueSubmission(createConversationState(), 'first').state;
+    const withPending = queueSubmission(running, 'second').state;
+    const reloaded = requestReload(withPending);
+
+    expect(reloaded.state.pendingMessage).toBe('second');
+    expect(reloaded.state.pendingReload).toBe(true);
+  });
+
+  it('finishes with an activate-reload effect when a reload is pending', () => {
+    const running = queueSubmission(createConversationState(), 'first').state;
+    const withPending = queueSubmission(running, 'second').state;
+    const reloaded = requestReload(withPending).state;
+    const messages: readonly Message[] = [{ role: 'assistant', content: 'done' }];
+
+    const completed = completeConversation(reloaded, messages);
+
+    expect(completed.effect).toEqual({ type: 'activate-reload', message: 'second' });
+    expect(completed.state.pendingReload).toBe(false);
+  });
+
+  it('surfaces deferred notices and starts the pending message after settle', () => {
+    const running = queueSubmission(createConversationState(), 'first').state;
+    const withPending = queueSubmission(running, 'second').state;
+    const finished = completeConversation(requestReload(withPending).state, []).state;
+
+    const settled = settleReload(finished, ['Skill "old" deactivated: gone']);
+    expect(settled.state.notice).toContain('Skill "old" deactivated: gone');
+    expect(settled.effect).toEqual({ type: 'start', message: 'second' });
+  });
+
+  it('clears history while preserving the active turn', () => {
+    const running = queueSubmission(createConversationState(), 'first').state;
+    const cleared = clearConversation(running);
+
+    expect(cleared.state.messages).toEqual([]);
+    expect(cleared.state.status).toBe('running');
+  });
+
+  it('shows display text without submitting', () => {
+    const shown = showDisplay(createConversationState(), 'MCP servers: none');
+    expect(shown.state.display).toBe('MCP servers: none');
+    expect(shown.state.pendingMessage).toBeNull();
+  });
+});
+
+describe('runner Turn lease', () => {
+  function stubDependencies(): AgentRunnerDependencies {
+    return {
+      llmClient: {
+        async *stream() {
+          yield { type: 'text_delta', text: 'ok' } as const;
+          yield { type: 'content_block_stop', index: 0 } as const;
+        },
+      },
+      toolRegistry: new ToolRegistryBuilder({
+        checkPermission: () => ({ allowed: true }),
+      }).build(),
+      systemPrompt: 'system',
+      cwd: process.cwd(),
+    };
+  }
+
+  it('acquires and releases a Turn lease each run when a runtime is wired up', async () => {
+    let leased = false;
+    let released = false;
+    let leasedGenerationId = 0;
+    const leasedTools = new ToolRegistryBuilder({
+      checkPermission: () => ({ allowed: true }),
+    }).build();
+    const lease: TurnLease = {
+      generationId: 7,
+      commands: { list: () => [], get: () => undefined },
+      tools: leasedTools,
+      extensionContext: [],
+      async release(): Promise<void> {
+        released = true;
+      },
+    };
+    const runtime: ExtensionRuntime = {
+      currentGeneration: STUB_GENERATION,
+      beginTurn(): TurnLease {
+        leased = true;
+        leasedGenerationId = lease.generationId;
+        return lease;
+      },
+      async reload() {
+        return { generationId: 7, reloaded: true, pending: false, notices: [] };
+      },
+      async close(): Promise<void> {},
+    };
+
+    const runner = createRunner(
+      stubDependencies(),
+      () => undefined,
+      () => undefined,
+      () => undefined,
+      { runtime },
+    );
+
+    const result = await runner.run([], 'hello', new AbortController().signal);
+    expect(result.status).toBe('completed');
+    expect(leased).toBe(true);
+    expect(leasedGenerationId).toBe(7);
+    expect(released).toBe(true);
+  });
+
+  it('delegates settleReload to the runtime and surfaces notices', async () => {
+    const runtime: ExtensionRuntime = {
+      currentGeneration: STUB_GENERATION,
+      beginTurn(): TurnLease {
+        throw new Error('not used');
+      },
+      async reload() {
+        return { generationId: 2, reloaded: true, pending: false, notices: ['reloaded-ok'] };
+      },
+      async close(): Promise<void> {},
+    };
+    const runner = createRunner(
+      stubDependencies(),
+      () => undefined,
+      () => undefined,
+      () => undefined,
+      { runtime },
+    );
+
+    const notices = await runner.settleReload();
+    expect(notices).toEqual(['reloaded-ok']);
+  });
+
+  it('returns no notices from settleReload when no runtime is wired up', async () => {
+    const runner = createRunner(
+      stubDependencies(),
+      () => undefined,
+      () => undefined,
+      () => undefined,
+    );
+    expect(await runner.settleReload()).toEqual([]);
   });
 });
 
