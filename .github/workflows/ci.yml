@@ -1,0 +1,67 @@
+name: CI
+
+# Cross-platform CI for ContextWeftCode (SPEC §15.4; TASKS.md Task 18).
+#
+# The matrix job runs install + typecheck + lint + test on every supported
+# OS/Node combination. Coverage is collected in a single dedicated job on the
+# newest LTS to avoid producing six near-identical reports.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel superseded runs on the same ref to keep the queue responsive.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    name: Test (${{ matrix.os }} / Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Lint
+        run: pnpm lint
+      - name: Test
+        run: pnpm test
+
+  coverage:
+    # Single coverage job on the newest LTS to avoid duplicate reports across
+    # the 6 matrix cells. Fails when lines/functions/statements < 80% or
+    # branches < 70% (see vitest.config.ts thresholds).
+    name: Coverage (ubuntu-latest / Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Coverage
+        run: pnpm test:coverage

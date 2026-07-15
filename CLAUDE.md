@@ -10,7 +10,7 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 ## 2. 当前阶段
 
 **M2 Extension Runtime** — 在 M1 闭环上增加 Slash Command、`SKILL.md`、MCP Client
-(STDIO + Streamable HTTP)和安全 Hook;当前处于实施计划已确认、尚未写生产代码的状态。
+(STDIO + Streamable HTTP)和安全 Hook;M2 全部功能已实现并通过验收。
 
 详细范围:`docs/M2/SPEC.md` · 任务拆分:`docs/M2/TASKS.md` · 验收清单:`docs/M2/CHECKLIST.md`
 
@@ -37,11 +37,12 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 | 开发态执行 | `tsx` |
 | 打包 | `esbuild`(后期引入) |
 
-## 4. 目录结构(M1 范围)
+## 4. 目录结构
 
 ```
 ContextWeftCode/
 ├── CLAUDE.md                         ← 本文件
+├── .github/workflows/ci.yml          ← 三平台 CI(os × node matrix + coverage job)
 ├── package.json
 ├── tsconfig.json
 ├── biome.json
@@ -50,31 +51,31 @@ ContextWeftCode/
 ├── README.md
 ├── docs/
 │   ├── ContextWeftCode-need.md        ← 完整 SRS(FR-001 ~ FR-015)
-│   └── M1/
-│       ├── SPEC.md                   ← M1 详细规格
-│       ├── TASKS.md                  ← M1 任务拆分
-│       └── CHECKLIST.md              ← M1 验收清单
+│   ├── M1/
+│   │   ├── SPEC.md                   ← M1 详细规格
+│   │   ├── TASKS.md                  ← M1 任务拆分
+│   │   └── CHECKLIST.md              ← M1 验收清单
+│   └── M2/
+│       ├── SPEC.md                   ← M2 扩展运行时规格
+│       ├── TASKS.md                  ← M2 任务拆分
+│       └── CHECKLIST.md              ← M2 验收清单
 ├── src/
-│   ├── index.ts                      ← CLI 入口
+│   ├── index.ts                      ← CLI 入口(仅装配 + 渲染,不含业务)
+│   ├── bootstrap.ts                  ← createRuntime(async):LLM + ExtensionRuntime + SessionStart
 │   ├── core/
-│   │   ├── agent-loop/               ← FR-003 Agent Loop
-│   │   ├── prompt/                   ← 稳定 Prompt + 动态运行上下文
-│   │   └── tool-registry/            ← 工具注册表
-│   ├── tools/                        ← FR-002 6 大工具
-│   │   ├── read-file.ts
-│   │   ├── write-file.ts
-│   │   ├── edit-file.ts
-│   │   ├── bash.ts
-│   │   ├── glob.ts
-│   │   └── grep.ts
-│   ├── llm/                          ← SDK 无关接口 + AnthropicProtocolAdapter + Provider profiles
-│   ├── tui/                          ← FR-001 TUI
-│   ├── permissions/                  ← FR-008 P1 + P3
-│   └── lib/logger.ts                 ← 统一日志与敏感信息脱敏
-└── tests/
-    ├── core/
-    ├── tools/
-    └── e2e/
+│   │   ├── types.ts                  ← 共享 ContentBlock / Message 类型(含 opaque_llm)
+│   │   ├── agent-loop/               ← FR-003 Agent Loop(loop.ts 只依赖 LlmClient)
+│   │   ├── prompt/                   ← system-prompt(稳定)+ composer(extension context)
+│   │   └── tool-registry/            ← schema(Zod/AJV)+ 权限 + Hook + 超时 + 输出校验 + 不可变 view
+│   ├── extensions/                   ← M2:config/commands/skills/hooks/mcp/runtime
+│   ├── tools/                        ← FR-002 6 大工具 + _utils/path-utils/text-utils/index
+│   ├── llm/                          ← LlmClient + AnthropicProtocolAdapter + providers + retry + config
+│   ├── tui/                          ← FR-001 TUI(react/ink):app.tsx + components/ + hooks/ + runner.ts
+│   ├── permissions/                  ← FR-008 P1(p1-whitelist)+ P3(p3-bash-audit)
+│   └── lib/logger.ts                 ← 统一日志 + 凭据脱敏(stderr JSON-lines)
+├── tests/                            ← vitest,**/*.test.ts;fixtures/{llm,mcp,hooks,extensions}
+│   ├── core/  tools/  llm/  permissions/  tui/  lib/  extensions/  performance/  e2e/
+└── test/                             ← ⚠ 运行时由 e2e demo 生成,非受控源码,勿手改
 ```
 
 ## 5. 编码规范(强制)
@@ -85,7 +86,15 @@ ContextWeftCode/
 - **错误处理**:始终 try/catch,业务错误用自定义 Error 子类
 - **日志**:`src/lib/logger.ts` 统一封装,禁止裸 `console.log`
 - **注释**:公共函数必须 JSDoc,关键逻辑解释 why(不解释 what)
-- **测试**:核心模块必须单测,目标覆盖率 ≥ 80%(见 NFR-M-2)
+- **测试**:核心模块必须单测,目标覆盖率 ≥ 80%(见 NFR-M-2);vitest 阈值见 `vitest.config.ts`(lines/functions/statements ≥ 80,branches ≥ 70)
+
+### TypeScript / ESM 约定(强制)
+
+- **必须显式写 `.js` 扩展名做相对/绝对 import**:`module:NodeNext` 编译产物按 ESM 解析,`import { x } from './foo.js'` 指向源码 `foo.ts`。漏写扩展名会在 `tsc --noEmit` 报错。
+- `tsconfig` 开启 `strict` + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`:可选属性必须用条件展开(`...(x !== undefined ? { x } : {})`),禁止用 `undefined` 占位。
+- `react-jsx` 模式,`.tsx` 文件**不要**手写 `import React`;JSX 全局可用。
+- biome lint 把 `noConsole` 和 `noExplicitAny` 设为 `error`:**禁止裸 `console.*`**(必须走 `src/lib/logger.ts`),**禁止 `any`**(用 `unknown` + 类型守卫)。
+- 格式:2 空格缩进、行宽 100、单引号、必须分号(biome `format` 已锁定,不要手调)。
 
 ### M1 已建立的工程边界(M2 继续遵守)
 
@@ -123,15 +132,19 @@ ContextWeftCode/
 
 ```bash
 pnpm install                  # 安装依赖
-pnpm dev                      # 启动 TUI(开发态)
-pnpm dev:env                  # 启动 TUI 并从 .env 注入(node --env-file)
-pnpm test                     # vitest run(离线,skip 真实 API)
-pnpm test:coverage            # 覆盖率报告
-pnpm test:integration         # 用 .env 注入密钥跑真实 API 集成(产生费用)
-pnpm lint                     # biome lint
-pnpm format                   # biome format
+pnpm dev                      # 启动 TUI(开发态,从 process.env 读配置)
+pnpm dev:env                  # 启动 TUI 并从 .env 注入(node --env-file,不提交 .env)
+pnpm test                     # vitest run(全部 *.test.ts / *.test.tsx,离线,skip 真实 API)
+pnpm test:coverage            # 覆盖率报告(v8;阈值 lines/funcs/stmts ≥80)
+pnpm test:integration         # 用 .env 注入密钥跑真实 API 集成(产生费用,默认 test 跳过)
+pnpm lint                     # biome lint(仅 src/tests/配置文件,不含根目录)
+pnpm format                   # biome format --write .
 pnpm typecheck                # tsc --noEmit
+pnpm performance:local        # M1 runtime 装配 P95;加 `-- --real-api` 才打真实 API
+pnpm performance:extensions   # M2 扩展运行时 P95(装配 / generation build / no-op Hook)
 ```
+
+> 跑单测聚焦:`pnpm test <路径或文件名>`,如 `pnpm test src/core/agent-loop`。
 
 ## 9. 环境变量
 
@@ -154,3 +167,22 @@ pnpm typecheck                # tsc --noEmit
 - M2 扩展运行时规格: `docs/M2/SPEC.md`
 - M2 任务拆分: `docs/M2/TASKS.md`
 - M2 验收清单: `docs/M2/CHECKLIST.md`
+
+## 11. 架构边界(改代码前必读)
+
+- **启动链**:`src/index.ts` → `createRuntime`(`bootstrap.ts`,**async**)→ `renderApp`(`tui/index.ts`)。`index.ts` 只装配、不写业务逻辑。`createRuntime` 先构造 LLM,再构造 `ExtensionRuntime`,运行一次 SessionStart 后返回 `Runtime`。本地 LLM 配置错误 fail-fast;单个 MCP 连接失败只形成 `error` 状态。`createM1Runtime` 仅作 M1 测试兼容 helper 保留,生产不再使用。
+- **Agent Loop 解耦**:`runAgentTurn`(`core/agent-loop/loop.ts`)只依赖 `LlmClient` 接口,**不导入** `@anthropic-ai/sdk`、不读 Provider/Profile、不导入 MCP SDK/YAML/AJV。Provider 差异全收敛在 `src/llm/`(factory → AnthropicProtocolAdapter + providers + retry)。
+- **不可变 ToolRegistryView**:`ToolRegistryBuilder.build()` 返回复制 Map 的不可变 view;每个 Agent Turn 通过 `TurnLease` 获取固定 generation 的 view,旧 view 看不到新 generation 增减的工具。P1 以当前 view 实际成员为准。
+- **generation lease**:`ExtensionRuntime.beginTurn()` 返回 `TurnLease`,整轮 schemas、MCP Client、Hook 配置保持同一 generation;`release()` 后 pending generation 才激活。最大 drain 30 秒。
+- **唯一 Tool 执行路径**:`ToolRegistryView.execute` 依次做 P1 权限 → input schema 校验(Zod 内置 / AJV MCP)→ Pre Hook → 工具执行 → Post Hook → output schema 校验。任何绕过 Registry 直接调工具的代码都违规。
+- **不可变历史**:history 每步用 `[...history, x]` 重建,绝不原地 push;`redactSensitive` 在日志/快照前强制套用。
+- **opaque 块**:模型返回但 TUI 不展示的 `thinking`/`signature` 以 `opaque_llm` 原样往返(只在 `opaque_block` 事件里收集,不进日志、不进快照明文),改这块要保证不泄漏。
+- **凭据红线**:MCP Header/env、STDIO env、Hook stdin 只接受 `${UPPER_SNAKE_CASE}` 模板;展开值只存在于 transport 内存,**不进入** generation diagnostics、日志、TUI props、错误、snapshot。MCP 工具名形如 `mcp__<serverId>__<tool>`。
+
+## 12. 已知问题与陷阱
+
+- **TUI 重复输出 / 用户与 Agent 消息交错**:`BUG.md` 记录的当前未修问题。碰 `src/tui/hooks/`、`src/tui/conversation-state.ts`、`runner.ts` 前先读 `BUG.md`,避免重复劳动。
+- **`test/` 目录是运行时产物**:`tests/e2e/demo.test.ts` 会真实在仓库根 `test/` 下创建/读回临时文件(`hello.txt` 等)。它不是受控源码,**不要手改、不要提交**,改 e2e 行为去改测试代码。
+- **`.gitignore` 含其他项目遗留**:`cv.md`、`writing-samples/`、`jds/`、`portals.yml`、`.playwright-mcp/` 等条目与本仓库无关(从模板复制)。若新增 ContextWeftCode 专属忽略项,直接追加,不必清理这些遗留。
+- **`CLAUDE.md` 是 `CLAUDE.md` 的同步副本**:两文件内容当前几乎一致;改规则时**两处都要改**,或确认其中一个已废弃,否则指令会分叉。
+- **`.worktrees/`、`.omc/`、`.spec-workflow/` 已被 git 忽略**:本地产物/工具状态,不要提交,改它们无需进版本控制。
