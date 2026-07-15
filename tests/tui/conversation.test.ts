@@ -59,6 +59,63 @@ describe('conversation state', () => {
     expect(finishes).toBe(1);
   });
 
+  it('does not duplicate the user message that the TUI already appended', async () => {
+    const dependencies: AgentRunnerDependencies = {
+      llmClient: {
+        async *stream() {
+          yield { type: 'text_delta', text: 'reply' } as const;
+          yield { type: 'content_block_stop', index: 0 } as const;
+        },
+      },
+      toolRegistry: new ToolRegistryBuilder({
+        checkPermission: () => ({ allowed: true }),
+      }).build(),
+      systemPrompt: 'system',
+      cwd: process.cwd(),
+    };
+    const runner = createRunner(dependencies, () => undefined, () => undefined, () => undefined);
+
+    // queueSubmission appends the user message for display; the runner must
+    // strip it so runAgentTurn does not add the same message twice.
+    const result = await runner.run(
+      [{ role: 'user', content: 'hello' }] as readonly Message[],
+      'hello',
+      new AbortController().signal,
+    );
+
+    const userMessages = result.messages.filter(
+      (m) => m.role === 'user' && m.content === 'hello',
+    );
+    expect(userMessages).toHaveLength(1);
+  });
+
+  it('preserves prior assistant messages in the pending-message path', async () => {
+    const dependencies: AgentRunnerDependencies = {
+      llmClient: {
+        async *stream() {
+          yield { type: 'text_delta', text: 'reply2' } as const;
+          yield { type: 'content_block_stop', index: 0 } as const;
+        },
+      },
+      toolRegistry: new ToolRegistryBuilder({
+        checkPermission: () => ({ allowed: true }),
+      }).build(),
+      systemPrompt: 'system',
+      cwd: process.cwd(),
+    };
+    const runner = createRunner(dependencies, () => undefined, () => undefined, () => undefined);
+
+    // When a pending message is consumed the trailing message is an assistant
+    // response, not the user message — it must survive intact.
+    const result = await runner.run(
+      [{ role: 'assistant', content: 'reply1' }] as readonly Message[],
+      'second message',
+      new AbortController().signal,
+    );
+
+    expect(result.messages.some((m) => m.role === 'assistant' && m.content === 'reply1')).toBe(true);
+  });
+
   it('allows one active turn and exactly one pending message', () => {
     const initial = createConversationState();
     const first = queueSubmission(initial, 'first');
@@ -70,6 +127,20 @@ describe('conversation state', () => {
     expect(third.effect).toEqual({ type: 'none' });
     expect(third.state.pendingMessage).toBe('second');
     expect(third.state.notice).toMatch(/busy/i);
+  });
+
+  it('shows the user message immediately when a turn starts', () => {
+    const initial = createConversationState();
+    const transition = queueSubmission(initial, 'hello user');
+
+    // The user message must appear in messages right away so the TUI renders
+    // it during the turn, not only after the turn completes.
+    expect(transition.state.messages).toHaveLength(1);
+    expect(transition.state.messages[0]).toMatchObject({
+      role: 'user',
+      content: 'hello user',
+    });
+    expect(transition.state.status).toBe('running');
   });
 
   it('automatically starts and clears the pending message after a turn', () => {

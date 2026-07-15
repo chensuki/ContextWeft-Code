@@ -60,8 +60,18 @@ export function summarizeSession(messages: readonly Message[]): string {
 export function queueSubmission(state: ConversationState, message: string): ConversationTransition {
   if (!message.trim()) return { state, effect: { type: 'none' } };
   if (state.status === 'idle') {
+    // Append the user message immediately so the TUI renders it during the
+    // turn rather than only after completion. The runner receives the prior
+    // history (without this appended message) because runAgentTurn adds the
+    // user message itself via initialHistory — see runConversationTurn.
     return {
-      state: { ...state, status: 'running', notice: null, display: null },
+      state: {
+        ...state,
+        messages: [...state.messages, { role: 'user', content: message }],
+        status: 'running',
+        notice: null,
+        display: null,
+      },
       effect: { type: 'start', message },
     };
   }

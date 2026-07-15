@@ -34,10 +34,14 @@ export function createRunner(
       onStart();
       const lease = await acquireLease(extensions);
       try {
+        // The TUI appends the user message to state.messages for immediate
+        // display (queueSubmission). Strip a trailing duplicate so
+        // runAgentTurn's initialHistory does not add it twice.
+        const history = stripTrailingUserMessage(messages, userMessage);
         return await runAgentTurn({
           ...dependencies,
           ...(lease !== null ? resolveLeaseOverrides(lease) : {}),
-          messages,
+          messages: history,
           userMessage,
           abortSignal: combineAbortSignals(abortSignal, lease?.abortSignal),
           onEvent,
@@ -54,6 +58,20 @@ export function createRunner(
       return result.notices;
     },
   };
+}
+
+/**
+ * Removes a trailing user message whose text matches the upcoming submission,
+ * so the TUI can display it immediately without runAgentTurn duplicating it.
+ * In the pending-message path the trailing message is an assistant response,
+ * which never matches, so it is preserved unchanged.
+ */
+function stripTrailingUserMessage(messages: readonly Message[], userMessage: string): readonly Message[] {
+  if (messages.length === 0) return messages;
+  const last = messages[messages.length - 1];
+  if (last === undefined) return messages;
+  if (last.role === 'user' && last.content === userMessage) return messages.slice(0, -1);
+  return messages;
 }
 
 /** Cancels a Turn when either the user or its pinned generation aborts. */
