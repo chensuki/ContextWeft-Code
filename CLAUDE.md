@@ -37,6 +37,9 @@ CLI Coding Agent,模仿 Claude Code,TypeScript 实现,带 6 大编程工具 + Ag
 | 开发态执行 | `tsx` |
 | 打包 | `esbuild`(后期引入) |
 
+Windows 运行 `Bash` 工具还要求安装 Git for Windows，并让 `Git\cmd` 可从 `PATH` 发现；
+该工具显式使用 Git Bash，不回退到 cmd、PowerShell 或 WSL。Hook 仍按当前平台 shell 执行。
+
 ## 4. 目录结构
 
 ```
@@ -102,6 +105,8 @@ ContextWeftCode/
 - 工具 schema 只通过 Function Calling tools 参数提交,禁止复制进 prompt
 - 单会话最多一个活跃 Agent Turn + 一条 pending message
 - LLM 只允许在首个流事件前自动重试;流开始后禁止重放 Turn 或已执行工具
+- LLM 连续 120 秒无原始 stream event 时 Abort SDK 请求;任一 event 重置计时;见过任一原始
+  event 后的 idle timeout 不得重试
 - WriteFile / EditFile / Bash 按非幂等操作处理,不得自动重试
 - Bash 子进程环境必须移除 API Key、token、secret、password 类敏感变量
 - 预留通过已有真实边界扩展,禁止为空壳 Prompt Cache / ContextManager / SessionStore 提前建模块

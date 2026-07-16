@@ -14,7 +14,7 @@
  * wrapper after its leases drain; shared clients remain alive until the last
  * wrapper releases them.
  */
-import type { Logger } from '../lib/logger.js';
+import { type Logger, redactSensitive } from '../lib/logger.js';
 import type { Message } from '../core/types.js';
 import type { ToolRegistryView } from '../core/tool-registry/builder.js';
 import type { HookRunnerView } from '../core/tool-registry/types.js';
@@ -28,6 +28,7 @@ import {
 import {
   ReloadError,
   type ExtensionRuntime,
+  type ExtensionRuntimeStatus,
   type GenerationBuildInput,
   type GenerationSnapshot,
   type GenerationSource,
@@ -140,9 +141,14 @@ export async function createExtensionRuntime(
  */
 class ExtensionRuntimeImpl implements ExtensionRuntime {
   readonly #options: ExtensionRuntimeOptions;
+  readonly #listeners = new Set<() => void>();
   #active: GenerationHolder | undefined;
   #pending: GenerationHolder | undefined;
   #drainTimer: ReturnType<typeof setTimeout> | undefined;
+  #status: ExtensionRuntimeStatus = Object.freeze({
+    revision: 0,
+    notices: Object.freeze([]),
+  });
   #nextId = 0;
   #closed = false;
 
@@ -153,7 +159,7 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
   /** Builds the initial generation; fails fast on local config errors. */
   async init(): Promise<void> {
     if (this.#active !== undefined) return;
-    this.#active = await this.#buildHolder();
+    await this.#activate(await this.#buildHolder());
   }
 
   get currentGeneration(): RuntimeGeneration {
@@ -162,6 +168,15 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
       throw new Error('ExtensionRuntime not initialized; call init() first');
     }
     return active.generation;
+  }
+
+  get status(): ExtensionRuntimeStatus {
+    return this.#status;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   beginTurn(): TurnLease {
@@ -210,22 +225,21 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
       holder = await this.#buildHolder();
     } catch (error) {
       const message = error instanceof ReloadError ? error.reason : 'unknown error';
+      this.#publish(Object.freeze([]), message);
       this.#options.logger.error('Extension reload failed', { reason, error: message });
       throw error instanceof ReloadError ? error : new ReloadError(message);
     }
 
-    // Reconcile active skills against the new generation (SPEC §5.2).
-    notices = this.#reconcileSkills(holder.generation);
-
     const active = this.#active;
     if (active === undefined || active.leaseCount === 0) {
       // No outstanding leases → activate immediately.
-      await this.#activate(holder);
+      notices = await this.#activate(holder);
       return { generationId: holder.generation.id, reloaded: true, pending: false, notices };
     }
 
     // Leases outstanding → replace any existing pending candidate and keep this one.
     await this.#replacePending(holder);
+    this.#publish(Object.freeze([]));
     return { generationId: active.generation.id, reloaded: false, pending: true, notices };
   }
 
@@ -280,14 +294,36 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
   }
 
   /** Activates a new holder, draining the old one with a timeout. */
-  async #activate(holder: GenerationHolder): Promise<void> {
+  async #activate(holder: GenerationHolder): Promise<readonly string[]> {
     const old = this.#active;
+    const notices = this.#reconcileSkills(holder.generation);
     this.#active = holder;
     this.#pending = undefined;
-    if (old === undefined) return;
+    this.#clearDrainTimer();
+    this.#publish(notices);
+    if (old === undefined) return notices;
 
     if (old.mcp !== holder.mcp) await this.#closeHolder(old);
     old.resolveDrained();
+    return notices;
+  }
+
+  /** Publishes a frozen, credential-redacted runtime status to subscribers. */
+  #publish(notices: readonly string[], lastReloadError?: string): void {
+    const redacted =
+      lastReloadError === undefined ? undefined : String(redactSensitive(lastReloadError));
+    this.#status = Object.freeze({
+      revision: this.#status.revision + 1,
+      notices: Object.freeze([...notices]),
+      ...(redacted !== undefined ? { lastReloadError: redacted } : {}),
+    });
+    for (const listener of this.#listeners) {
+      try {
+        listener();
+      } catch {
+        this.#options.logger.warn('Extension runtime subscriber failed');
+      }
+    }
   }
 
   /** Releases one generation's manager wrapper after its leases drain. */
@@ -330,15 +366,13 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     const old = this.#active;
     const pending = this.#pending;
     if (this.#closed || old === undefined || pending === undefined) return;
-    this.#pending = undefined;
-    this.#active = pending;
     old.leaseCount = 0;
     old.controller.abort(new Error('Extension generation drain timed out'));
     old.resolveDrained();
     this.#options.logger.warn('Extension generation drain timed out, forcing close', {
       generationId: old.generation.id,
     });
-    if (old.mcp !== pending.mcp) await this.#closeHolder(old);
+    await this.#activate(pending);
   }
 
   /** Cancels a pending drain deadline after normal activation or shutdown. */
@@ -360,10 +394,7 @@ class ExtensionRuntimeImpl implements ExtensionRuntime {
     // If this is the active holder and a pending candidate exists, activate it.
     if (this.#active === holder && this.#pending !== undefined) {
       const pending = this.#pending;
-      this.#pending = undefined;
-      this.#clearDrainTimer();
-      if (holder.mcp !== pending.mcp) await this.#closeHolder(holder);
-      this.#active = pending;
+      await this.#activate(pending);
     }
   }
 

@@ -9,6 +9,10 @@ export interface McpServerSummary {
   readonly id: string;
   readonly state: string;
   readonly toolCount: number;
+  readonly toolNames?: readonly {
+    readonly originalName: string;
+    readonly localName: string;
+  }[];
   /** Optional redacted reason for non-success states; never a credential. */
   readonly detail?: string;
 }
@@ -35,6 +39,9 @@ export function describeMcpStatus(servers: readonly McpServerSummary[]): string 
     lines.push(
       `  ${server.id} — ${server.state}, ${server.toolCount} tool${server.toolCount === 1 ? '' : 's'}${detail}`,
     );
+    for (const toolName of server.toolNames ?? []) {
+      lines.push(`    ${toolName.originalName} -> ${toolName.localName}`);
+    }
   }
   return lines.join('\n');
 }

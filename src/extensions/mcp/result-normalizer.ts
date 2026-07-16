@@ -44,6 +44,7 @@ function resourceLinkMetadata(
     uri: block.uri,
     ...(block.name !== undefined ? { name: block.name } : {}),
     ...(block.mimeType !== undefined ? { mimeType: block.mimeType } : {}),
+    ...(block.description !== undefined ? { description: block.description } : {}),
   };
 }
 
@@ -92,7 +93,8 @@ function renderSegment(segment: NormalizedSegment): string {
       const meta = segment.metadata;
       const name = meta.name !== undefined ? ` name=${meta.name}` : '';
       const mime = meta.mimeType !== undefined ? ` ${meta.mimeType}` : '';
-      return `[resource uri=${meta.uri}${name}${mime}]`;
+      const description = meta.description !== undefined ? ` description=${meta.description}` : '';
+      return `[resource uri=${meta.uri}${name}${mime}${description}]`;
     }
   }
 }

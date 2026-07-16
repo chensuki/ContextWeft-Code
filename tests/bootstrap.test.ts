@@ -11,9 +11,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { HookEventResult } from '../src/core/tool-registry/types.js';
-import type { HookEvent } from '../src/extensions/hooks/types.js';
+import type { HookEventResult as ExtensionHookEventResult } from '../src/extensions/hooks/types.js';
 import { ConfigError } from '../src/llm/errors.js';
-import { createRuntime, type CreateRuntimeOptions, type Runtime } from '../src/bootstrap.js';
+import {
+  adaptHookRunner,
+  createRuntime,
+  type CreateRuntimeOptions,
+  type Runtime,
+  type SessionHookRunner,
+} from '../src/bootstrap.js';
 import type {
   ExtensionRuntime,
   ReloadResult,
@@ -28,6 +34,7 @@ import type { CommandDefinition, CommandRegistryView } from '../src/extensions/c
 import type { SkillRegistryView, SkillSummary } from '../src/extensions/skills/types.js';
 import type { HookDefinition, HookRegistryView } from '../src/extensions/hooks/types.js';
 import type { McpServerStatus } from '../src/extensions/mcp/manager.js';
+import { createSessionExtensionController } from '../src/extensions/skills/session-state.js';
 
 // ---------------------------------------------------------------------------
 // Minimal frozen stub registries — deterministic, no file IO.
@@ -35,7 +42,11 @@ import type { McpServerStatus } from '../src/extensions/mcp/manager.js';
 
 function emptyCommandRegistry(): CommandRegistryView {
   const empty: readonly CommandDefinition[] = Object.freeze([]);
-  return Object.freeze({ list: () => empty, get: () => undefined });
+  return Object.freeze({
+    list: () => empty,
+    get: () => undefined,
+    markdownCommands: () => new Map(),
+  });
 }
 
 function emptySkillRegistry(): SkillRegistryView {
@@ -60,12 +71,20 @@ function noopToolRegistry(): ToolRegistryView {
 }
 
 const ALLOWED: HookEventResult = Object.freeze({ context: '', warnings: Object.freeze([]) });
+const EXTENSION_ALLOWED: ExtensionHookEventResult = Object.freeze({
+  context: '',
+  warnings: Object.freeze([]),
+});
 
 /** A trivially-closeable fake runtime pinned to one generation. */
 function fakeRuntime(generation: RuntimeGeneration): ExtensionRuntime {
   return {
     get currentGeneration(): RuntimeGeneration {
       return generation;
+    },
+    status: Object.freeze({ revision: 0, notices: Object.freeze([]) }),
+    subscribe(): () => void {
+      return () => undefined;
     },
     beginTurn(): TurnLease {
       return Object.freeze({
@@ -106,7 +125,7 @@ function stubGeneration(mcpStatuses: readonly McpServerStatus[] = []): RuntimeGe
 interface FixtureOptions {
   readonly mcpStatuses?: readonly McpServerStatus[];
   /** Session-hook recorder; defaults to a silent allow. */
-  readonly runSessionHook?: (event: HookEvent, generationId: number) => Promise<HookEventResult>;
+  readonly runSessionHook?: SessionHookRunner;
   readonly sessionEndTimeoutMs?: number;
 }
 
@@ -140,6 +159,15 @@ describe('createRuntime — assembly', () => {
     expect(typeof runtime.llmClient.stream).toBe('function');
     expect(runtime.systemPrompt.length).toBeGreaterThan(0);
     expect(runtime.extensions).toBeDefined();
+    expect(runtime.session.snapshot().activeSkillNames).toEqual([]);
+    await runtime.close();
+  });
+
+  it('exposes the same injected session controller used by the TUI', async () => {
+    const session = createSessionExtensionController();
+    const runtime = await createRuntime({ ...buildOptions(), sessionController: session });
+
+    expect(runtime.session).toBe(session);
     await runtime.close();
   });
 
@@ -157,6 +185,7 @@ describe('createRuntime — assembly', () => {
       transport: 'stdio',
       state: 'error',
       toolCount: 0,
+      toolNames: [],
       error: 'connect refused',
     };
     const runtime = await createRuntime(buildOptions({ mcpStatuses: [errorStatus] }));
@@ -213,11 +242,58 @@ describe('createRuntime — close path', () => {
     const options = buildOptions({
       runSessionHook: async (event, generationId) => {
         events.push(`${event}:g${generationId}`);
-        return ALLOWED;
+        return EXTENSION_ALLOWED;
       },
     });
     const runtime = await createRuntime(options);
     await runtime.close();
     expect(events.at(-1)).toBe('SessionEnd:g1');
+  });
+
+  it('aborts the actual SessionEnd runner when its budget expires', async () => {
+    let observedAbort = false;
+    const runtime = await createRuntime(
+      buildOptions({
+        sessionEndTimeoutMs: 20,
+        runSessionHook: async (event, _generationId, abortSignal) => {
+          if (event === 'SessionStart') return ALLOWED;
+          return new Promise((resolve) => {
+            abortSignal?.addEventListener(
+              'abort',
+              () => {
+                observedAbort = true;
+                resolve(ALLOWED);
+              },
+              { once: true },
+            );
+            setTimeout(() => resolve(ALLOWED), 100);
+          });
+        },
+      }),
+    );
+
+    await runtime.close();
+    expect(observedAbort).toBe(true);
+  });
+});
+
+describe('adaptHookRunner', () => {
+  it('forwards the tool AbortSignal to the extension Hook runner', async () => {
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    const adapted = adaptHookRunner({
+      runEvent: async (_event, _payload, abortSignal) => {
+        received = abortSignal;
+        return EXTENSION_ALLOWED;
+      },
+    });
+
+    await adapted.runEvent(
+      'PreToolUse',
+      { cwd: process.cwd(), toolName: 'Bash', input: { command: 'pwd' } },
+      controller.signal,
+    );
+
+    expect(received).toBe(controller.signal);
   });
 });

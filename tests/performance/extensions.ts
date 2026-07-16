@@ -87,7 +87,11 @@ function silentLogger(): Logger {
 
 function emptyCommandRegistry(): CommandRegistryView {
   const empty: readonly CommandDefinition[] = Object.freeze([]);
-  return Object.freeze({ list: () => empty, get: () => undefined });
+  return Object.freeze({
+    list: () => empty,
+    get: () => undefined,
+    markdownCommands: () => new Map(),
+  });
 }
 
 function emptySkillRegistry(): SkillRegistryView {

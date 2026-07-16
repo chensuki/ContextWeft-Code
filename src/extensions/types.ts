@@ -83,6 +83,16 @@ export interface ReloadResult {
   readonly notices: readonly string[];
 }
 
+/** Display-safe state published whenever reload-visible runtime state changes. */
+export interface ExtensionRuntimeStatus {
+  /** Monotonic value used by external-store subscribers. */
+  readonly revision: number;
+  /** Notices produced by the most recently activated generation. */
+  readonly notices: readonly string[];
+  /** Redacted reason from the most recent failed reload, if any. */
+  readonly lastReloadError?: string;
+}
+
 /**
  * The atomic extension runtime (SPEC §5, §7).
  *
@@ -93,6 +103,10 @@ export interface ReloadResult {
 export interface ExtensionRuntime {
   /** The generation currently serving Turns. */
   readonly currentGeneration: RuntimeGeneration;
+  /** Observable, display-safe reload state. */
+  readonly status: ExtensionRuntimeStatus;
+  /** Subscribes to generation, notice, and reload-error changes. */
+  subscribe(listener: () => void): () => void;
   /** Pins the current generation for one Agent Turn. */
   beginTurn(): TurnLease;
   /** Persists redacted SessionStart Hook context for subsequent Turns. */

@@ -1,21 +1,29 @@
 import { useCallback, useRef, useState } from 'react';
 import type { LlmUiEvent } from '../../llm/types.js';
 
+export type AgentUiItem =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'tool'; readonly id: string; readonly name: string };
+
 export interface AgentUiState {
-  readonly text: string;
-  readonly toolCalls: readonly { readonly id: string; readonly name: string }[];
+  readonly items: readonly AgentUiItem[];
 }
 
-const EMPTY_UI_STATE: AgentUiState = { text: '', toolCalls: [] };
+const EMPTY_UI_STATE: AgentUiState = { items: [] };
+
+function appendText(items: readonly AgentUiItem[], text: string): readonly AgentUiItem[] {
+  const last = items.at(-1);
+  if (last?.type !== 'text') return [...items, { type: 'text', text }];
+  return [...items.slice(0, -1), { type: 'text', text: last.text + text }];
+}
 
 /** Purely reduces one UI-safe stream event. */
 export function reduceUiEvent(state: AgentUiState, event: LlmUiEvent): AgentUiState {
-  if (event.type === 'text_delta') return { ...state, text: state.text + event.text };
+  if (event.type === 'text_delta') return { items: appendText(state.items, event.text) };
   if (event.type !== 'tool_input_delta') return state;
-  if (state.toolCalls.some((call) => call.id === event.toolUseId)) return state;
+  if (state.items.some((item) => item.type === 'tool' && item.id === event.toolUseId)) return state;
   return {
-    ...state,
-    toolCalls: [...state.toolCalls, { id: event.toolUseId, name: event.name }],
+    items: [...state.items, { type: 'tool', id: event.toolUseId, name: event.name }],
   };
 }
 
@@ -32,7 +40,9 @@ export function useAgentTurn(): {
     scheduled.current = false;
     const text = textBuffer.current;
     textBuffer.current = '';
-    if (text) setState((current) => ({ ...current, text: current.text + text }));
+    if (text) {
+      setState((current) => reduceUiEvent(current, { type: 'text_delta', text }));
+    }
   }, []);
   const onEvent = useCallback(
     (event: LlmUiEvent) => {

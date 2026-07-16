@@ -171,6 +171,7 @@ function builtinRegistry(): CommandRegistryView {
       names.includes(name)
         ? { kind: 'builtin' as const, name, description: `builtin ${name}` }
         : undefined,
+    markdownCommands: () => new Map(),
   };
 }
 
@@ -200,6 +201,7 @@ function skillStatusWith(review: LoadedSkill): {
       resolveSkill: (name) => (name === review.name ? review : undefined),
       activeSkillNames: [],
       serverSummaries: [],
+      notices: [],
     },
   };
 }

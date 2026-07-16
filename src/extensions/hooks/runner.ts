@@ -15,8 +15,9 @@
  *   - SessionStart/SessionEnd/PostToolUse downgrade a single Hook `error` to
  *     a redacted warning and continue with the remaining Hooks.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { redactSensitive } from '../../lib/logger.js';
+import { terminateProcessTree } from '../../lib/process-tree.js';
 import { buildHookEnvironment } from './environment.js';
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -46,24 +47,9 @@ function boundedOutput(buffer: Buffer): string {
 }
 
 /** Kills the spawned shell and its direct children across platforms. */
-function terminateProcess(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  if (process.platform === 'win32') {
-    try {
-      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      child.kill('SIGTERM');
-    }
-    return;
-  }
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    child.kill('SIGTERM');
-  }
+function terminateProcess(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return Promise.resolve();
+  return terminateProcessTree(child.pid, () => child.kill('SIGTERM'));
 }
 
 /** Decodes stdout JSON without echoing the raw text in thrown errors. */
@@ -156,6 +142,12 @@ interface RunState {
   cancelled: boolean;
   outputExceeded: boolean;
   stdout: Buffer;
+  termination: Promise<void> | undefined;
+}
+
+/** Starts process-tree cleanup once; finalization awaits the same promise. */
+function requestTermination(state: RunState, child: ChildProcess): void {
+  state.termination ??= terminateProcess(child);
 }
 
 /** Captures at most the remaining stdout budget and flags oversized output. */
@@ -166,7 +158,7 @@ function captureStdout(state: RunState, chunk: Buffer, child: ChildProcess): voi
   }
   if (chunk.byteLength > remaining) {
     state.outputExceeded = true;
-    terminateProcess(child);
+    requestTermination(state, child);
   }
 }
 
@@ -174,7 +166,7 @@ function captureStdout(state: RunState, chunk: Buffer, child: ChildProcess): voi
 function captureStderr(state: RunState, bytes: number, child: ChildProcess): void {
   if (bytes <= 0 || state.outputExceeded) return;
   state.outputExceeded = bytes > MAX_HOOK_OUTPUT_BYTES;
-  if (state.outputExceeded) terminateProcess(child);
+  if (state.outputExceeded) requestTermination(state, child);
 }
 
 /** Wires the timeout + abort guards; returns the disposer used on finalize. */
@@ -186,11 +178,11 @@ function armGuards(
 ): { dispose: () => void } {
   const timeout = setTimeout(() => {
     state.timedOut = true;
-    terminateProcess(child);
+    requestTermination(state, child);
   }, timeoutMs);
   const onAbort = (): void => {
     state.cancelled = true;
-    terminateProcess(child);
+    requestTermination(state, child);
   };
   dependencies.abortSignal.addEventListener('abort', onAbort, { once: true });
   if (dependencies.abortSignal.aborted) onAbort();
@@ -225,14 +217,16 @@ function resolveOnClose(
 
 /** Spawns the Hook child through the platform shell with sanitized env. */
 function spawnHookChild(hook: HookDefinition, dependencies: HookRunnerDependencies): ChildProcess {
-  return spawn(hook.command, {
+  const env = buildHookEnvironment(dependencies.env);
+  const options: SpawnOptions = {
     cwd: dependencies.cwd,
+    env,
     shell: true,
-    env: buildHookEnvironment(dependencies.env),
     windowsHide: true,
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  };
+  return spawn(hook.command, options);
 }
 
 /** Wires stdout/stdin/error/close handlers, returning the finalize callback. */
@@ -250,9 +244,12 @@ function wireChildHandlers(
     stderrBytes += chunk.byteLength;
     captureStderr(state, stderrBytes, child);
   });
+  let finalized = false;
   const finalize = (outcome: HookRunResult): void => {
+    if (finalized) return;
+    finalized = true;
     dispose();
-    resolve(outcome);
+    void Promise.resolve(state.termination).then(() => resolve(outcome));
   };
   child.once('error', (error) => {
     // Spawn failure: child never started. Reflect only the error class so a
@@ -289,8 +286,16 @@ export function runHook(
       cancelled: false,
       outputExceeded: false,
       stdout: Buffer.alloc(0),
+      termination: undefined,
     };
-    const child = spawnHookChild(hook, dependencies);
+    let child: ChildProcess;
+    try {
+      child = spawnHookChild(hook, dependencies);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error';
+      resolve(toErrorResult(hook, 'spawn', `failed to start (${name})`));
+      return;
+    }
     const guards = armGuards(child, dependencies, timeoutMs, state);
     wireChildHandlers(child, hook, state, timeoutMs, resolve, guards.dispose);
     try {
@@ -398,10 +403,14 @@ export function createHookRunner(
       stop: false,
     };
     for (const hookDef of hooks) {
-      const result = await runHook(hookDef, { event, ...payload }, {
-        ...dependencies,
-        abortSignal: combinedSignal,
-      });
+      const result = await runHook(
+        hookDef,
+        { event, ...payload },
+        {
+          ...dependencies,
+          abortSignal: combinedSignal,
+        },
+      );
       foldResult(event, result, acc);
       if (acc.stop) break;
     }

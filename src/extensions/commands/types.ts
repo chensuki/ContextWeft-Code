@@ -88,4 +88,6 @@ export interface CommandDefinition {
 export interface CommandRegistryView {
   list(): readonly CommandDefinition[];
   get(name: string): CommandDefinition | undefined;
+  /** Returns the resolved Markdown Commands, including bodies for expansion. */
+  markdownCommands(): ReadonlyMap<string, LoadedMarkdownCommand>;
 }

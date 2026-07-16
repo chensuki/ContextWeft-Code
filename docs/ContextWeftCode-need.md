@@ -322,6 +322,7 @@ M1 以“可靠跑通单进程、内存态最小闭环”为目标。以下能�
 - 稳定 system prompt 与动态运行时上下文分离;工具定义只通过 Function Calling schema 提交
 - 单会话只运行一个 Agent Turn,运行期间最多缓存一条待发送消息
 - LLM 仅在收到首个流事件前自动重试;流开始后不得重放 Turn 或已执行工具
+- LLM 连续 120 秒无原始 stream event 时 Abort 当前请求;任一 event 重置计时,不限制响应总时长
 - 单个 Anthropic protocol adapter 支持四个 Provider Profile;模型和 Provider 只在启动时选择,不进入 Agent Loop
 - WriteFile / EditFile / Bash 视为非幂等操作,不得自动重试
 - 文件路径统一相对会话 cwd 规范化;Bash 子进程移除敏感环境变量并限制输出

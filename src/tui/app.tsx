@@ -1,6 +1,6 @@
 import { Box, Text, useApp, useInput } from 'ink';
 import Spinner from 'ink-spinner';
-import { type ReactElement, useCallback, useState } from 'react';
+import { type ReactElement, useCallback, useState, useSyncExternalStore } from 'react';
 import type { SessionExtensionController } from '../extensions/skills/session-state.js';
 import { COLORS } from './colors.js';
 import { ExtensionStatus } from './components/ExtensionStatus.js';
@@ -21,7 +21,7 @@ export type AppProps = AgentRunnerDependencies & {
   /** Wired-up extension runtime; when omitted the TUI runs in M1 mode. */
   readonly extensions?: ExtensionRuntimeHandle;
   /** Generation projection driving the Slash Command router + status display. */
-  readonly extensionProjection?: ExtensionProjection | null;
+  readonly extensionProjection?: ExtensionProjection | (() => ExtensionProjection) | null;
   /** Session skill controller; required to activate skills via `/skill use`. */
   readonly sessionController?: SessionExtensionController;
 };
@@ -58,7 +58,8 @@ export function App(props: AppProps): ReactElement {
       props.extensions,
     ),
   );
-  const extensions = useExtensions(props.extensionProjection ?? null);
+  const projection = useProjection(props);
+  const extensions = useExtensions(projection);
   const exiting = useExitControl(conversation.state.status, conversation.cancel);
 
   const submit = useCallback(
@@ -91,7 +92,6 @@ export function App(props: AppProps): ReactElement {
       props.extensions,
     ],
   );
-  const projection = props.extensionProjection ?? null;
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text bold>ContextWeftCode</Text>
@@ -99,10 +99,14 @@ export function App(props: AppProps): ReactElement {
         // biome-ignore lint/suspicious/noArrayIndexKey: conversation history is append-only and never reordered
         <MessageView key={`${message.role}-${index}`} message={message} />
       ))}
-      {agentUi.state.toolCalls.map((call) => (
-        <ToolCall key={call.id} name={call.name} />
-      ))}
-      {agentUi.state.text ? <Text>{agentUi.state.text}</Text> : null}
+      {agentUi.state.items.map((item, index) =>
+        item.type === 'tool' ? (
+          <ToolCall key={item.id} name={item.name} />
+        ) : (
+          // biome-ignore lint/suspicious/noArrayIndexKey: streamed text items are append-only
+          <Text key={`stream-text-${index}`}>{item.text}</Text>
+        ),
+      )}
       {conversation.state.status === 'running' ? (
         <Text>
           <Spinner type="dots" /> Working…
@@ -118,7 +122,12 @@ export function App(props: AppProps): ReactElement {
           generationId={projection.generationId}
           servers={projection.serverSummaries}
           activeSkillNames={projection.activeSkillNames}
-          notices={[]}
+          notices={[
+            ...projection.notices,
+            ...(projection.lastReloadError !== undefined
+              ? [`Reload failed: ${projection.lastReloadError}`]
+              : []),
+          ]}
         />
       ) : null}
       {exiting ? (
@@ -131,4 +140,18 @@ export function App(props: AppProps): ReactElement {
       )}
     </Box>
   );
+}
+
+/** Subscribes the App to runtime revisions and rebuilds the active projection. */
+function useProjection(props: AppProps): ExtensionProjection | null {
+  const runtime = props.extensions?.runtime;
+  const subscribe = useCallback(
+    (listener: () => void) => runtime?.subscribe(listener) ?? (() => undefined),
+    [runtime],
+  );
+  const getSnapshot = useCallback(() => runtime?.status.revision ?? 0, [runtime]);
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const source = props.extensionProjection;
+  if (typeof source === 'function') return source();
+  return source ?? null;
 }

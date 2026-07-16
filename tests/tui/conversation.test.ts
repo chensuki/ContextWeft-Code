@@ -20,7 +20,7 @@ import { type AgentRunnerDependencies, createRunner } from '../../src/tui/runner
 /** A minimal RuntimeGeneration placeholder for stub runtimes. */
 const STUB_GENERATION: RuntimeGeneration = {
   id: 1,
-  commands: { list: () => [], get: () => undefined },
+  commands: { list: () => [], get: () => undefined, markdownCommands: () => new Map() },
   skills: { list: () => [], get: () => undefined },
   tools: new ToolRegistryBuilder({ checkPermission: () => ({ allowed: true }) }).build(),
   hooks: { forEvent: () => [], isEmpty: () => true },
@@ -73,7 +73,12 @@ describe('conversation state', () => {
       systemPrompt: 'system',
       cwd: process.cwd(),
     };
-    const runner = createRunner(dependencies, () => undefined, () => undefined, () => undefined);
+    const runner = createRunner(
+      dependencies,
+      () => undefined,
+      () => undefined,
+      () => undefined,
+    );
 
     // queueSubmission appends the user message for display; the runner must
     // strip it so runAgentTurn does not add the same message twice.
@@ -83,9 +88,7 @@ describe('conversation state', () => {
       new AbortController().signal,
     );
 
-    const userMessages = result.messages.filter(
-      (m) => m.role === 'user' && m.content === 'hello',
-    );
+    const userMessages = result.messages.filter((m) => m.role === 'user' && m.content === 'hello');
     expect(userMessages).toHaveLength(1);
   });
 
@@ -103,7 +106,12 @@ describe('conversation state', () => {
       systemPrompt: 'system',
       cwd: process.cwd(),
     };
-    const runner = createRunner(dependencies, () => undefined, () => undefined, () => undefined);
+    const runner = createRunner(
+      dependencies,
+      () => undefined,
+      () => undefined,
+      () => undefined,
+    );
 
     // When a pending message is consumed the trailing message is an assistant
     // response, not the user message — it must survive intact.
@@ -113,7 +121,9 @@ describe('conversation state', () => {
       new AbortController().signal,
     );
 
-    expect(result.messages.some((m) => m.role === 'assistant' && m.content === 'reply1')).toBe(true);
+    expect(result.messages.some((m) => m.role === 'assistant' && m.content === 'reply1')).toBe(
+      true,
+    );
   });
 
   it('allows one active turn and exactly one pending message', () => {
@@ -227,7 +237,7 @@ describe('runner Turn lease', () => {
     }).build();
     const lease: TurnLease = {
       generationId: 7,
-      commands: { list: () => [], get: () => undefined },
+      commands: { list: () => [], get: () => undefined, markdownCommands: () => new Map() },
       tools: leasedTools,
       extensionContext: [],
       abortSignal: new AbortController().signal,
@@ -237,6 +247,10 @@ describe('runner Turn lease', () => {
     };
     const runtime: ExtensionRuntime = {
       currentGeneration: STUB_GENERATION,
+      status: Object.freeze({ revision: 0, notices: Object.freeze([]) }),
+      subscribe(): () => void {
+        return () => undefined;
+      },
       beginTurn(): TurnLease {
         leased = true;
         leasedGenerationId = lease.generationId;
@@ -266,6 +280,10 @@ describe('runner Turn lease', () => {
   it('delegates settleReload to the runtime and surfaces notices', async () => {
     const runtime: ExtensionRuntime = {
       currentGeneration: STUB_GENERATION,
+      status: Object.freeze({ revision: 0, notices: Object.freeze([]) }),
+      subscribe(): () => void {
+        return () => undefined;
+      },
       beginTurn(): TurnLease {
         throw new Error('not used');
       },
@@ -349,7 +367,7 @@ describe('TUI projections', () => {
 
   it('appends Ctrl+O newlines and reduces UI-safe stream events', () => {
     expect(appendMultiline('one')).toBe('one\n');
-    const text = reduceUiEvent({ text: '', toolCalls: [] }, { type: 'text_delta', text: 'hello' });
+    const text = reduceUiEvent({ items: [] }, { type: 'text_delta', text: 'hello' });
     const tool = reduceUiEvent(text, {
       type: 'tool_input_delta',
       index: 0,
@@ -358,6 +376,11 @@ describe('TUI projections', () => {
       partialJson: '{}',
     });
 
-    expect(tool).toEqual({ text: 'hello', toolCalls: [{ id: 'id', name: 'ReadFile' }] });
+    expect(tool).toEqual({
+      items: [
+        { type: 'text', text: 'hello' },
+        { type: 'tool', id: 'id', name: 'ReadFile' },
+      ],
+    });
   });
 });

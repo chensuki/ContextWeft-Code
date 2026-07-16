@@ -52,14 +52,15 @@ export interface McpBinaryMetadata {
  * Metadata for a resource reference after normalization (SPEC §10.6).
  *
  * Both `resource_link` and embedded `resource` blocks collapse to this shape:
- * only the URI, optional name and MIME are retained. Text/blob bodies and
- * descriptions are dropped to keep the context bounded and free of secrets.
+ * only the URI, optional name, MIME, and resource-link description are retained.
+ * Text/blob bodies are never read into the projection.
  */
 export interface McpResourceMetadata {
   readonly type: 'resource';
   readonly uri: string;
   readonly name?: string;
   readonly mimeType?: string;
+  readonly description?: string;
 }
 
 /**

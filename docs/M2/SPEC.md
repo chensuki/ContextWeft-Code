@@ -699,6 +699,18 @@ CommandRouter 位于输入提交与 `useConversation.submit` 之间。普通消�
 | PreToolUse block/error | 不执行工具，返回结构化阻断结果 |
 | PostToolUse error | 保留工具结果，追加脱敏警告 |
 | watcher 失败 | 保留旧 generation，允许 `/mcp reload` 重试 |
+| LLM stream 连续 120 秒无事件 | Abort 当前 SDK 请求，返回可恢复 `StreamIdleTimeoutError` |
+
+### 13.1 LLM stream idle timeout
+
+M2 修复项 M2-DEV-039 在现有 Anthropic Messages 协议边界增加固定的 120 秒 idle timeout：
+
+- 从等待第一个原始 provider stream event 时开始计时；
+- 收到任意原始 event 后重新计时，包括 usage、thinking、tool delta 等不一定展示到 TUI 的事件；
+- 只限制连续无事件时长，不限制整个响应的总时长；
+- 超时时必须 Abort 传给 SDK 的 signal，不能只让外层 Promise 提前返回；
+- 第一个 event 前超时可沿用现有 pre-stream retry；收到任意 event 后禁止重试或重放 Turn；
+- 用户 cancel 的原始 Abort reason 继续优先，不得被 idle timeout 改写。
 
 ## 14. 安全要求
 
@@ -727,6 +739,7 @@ CommandRouter 位于输入提交与 `useConversation.submit` 之间。普通消�
 - Zod/AJV 双 validator 和错误脱敏；
 - MCP 名称映射、allow/deny、结果归一化和截断；
 - Hook 顺序、退出码、fail-closed、timeout、环境过滤和输出上限；
+- LLM stream 首事件超时、事件续期、超时 Abort 和用户 cancel 优先级；
 - TUI command effect 与 running/idle 行为。
 
 ### 15.2 Fixture 与集成测试
@@ -790,6 +803,7 @@ fixture 不使用真实外部服务、真实凭据或用户目录。HTTP fixture
 - 当前 Turn 与 reload 后 Turn 的 generation 一致性有 e2e；
 - 凭据不出现在日志、TUI、快照、错误和 fixture；
 - cancel、timeout、reload、exit 后无残留 MCP/Hook 子进程；
+- LLM stream 连续 120 秒无原始事件时中止，活跃长响应不受总时长限制；
 - M1 全部回归测试继续通过；
 - 三平台 CI、Node 20/当前 LTS、覆盖率、lint、typecheck 全部通过；
 - README、AGENTS.md、CLAUDE.md 和总 SRS 与实现一致。

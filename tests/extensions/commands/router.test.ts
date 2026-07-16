@@ -34,7 +34,10 @@ function builtinOnlyRegistry(names: readonly string[] = []): CommandRegistryView
         description: `builtin ${name}`,
       })),
     get: (name: string) =>
-      set.has(name) ? { kind: 'builtin' as const, name, description: `builtin ${name}` } : undefined,
+      set.has(name)
+        ? { kind: 'builtin' as const, name, description: `builtin ${name}` }
+        : undefined,
+    markdownCommands: () => new Map(),
   };
 }
 
@@ -61,7 +64,11 @@ function registryWithMarkdown(command: LoadedMarkdownCommand): {
   const registry: CommandRegistryView = {
     list: () => [
       ...builtins,
-      { kind: 'markdown' as const, name: command.frontmatter.name, description: command.frontmatter.description },
+      {
+        kind: 'markdown' as const,
+        name: command.frontmatter.name,
+        description: command.frontmatter.description,
+      },
     ],
     get: (name: string) => {
       if (name === command.frontmatter.name) {
@@ -69,6 +76,7 @@ function registryWithMarkdown(command: LoadedMarkdownCommand): {
       }
       return builtins.find((entry) => entry.name === name);
     },
+    markdownCommands: () => new Map(markdown),
   };
   return { registry, markdown };
 }
@@ -169,7 +177,9 @@ describe('CommandRouter.route', () => {
     const provider: HooksStatusProvider = {
       events: () => [{ event: 'PreToolUse', id: 'audit', order: 0 }],
     };
-    const effect = (await router({ hooksStatus: provider }).route('/hooks status')) as CommandEffect;
+    const effect = (await router({ hooksStatus: provider }).route(
+      '/hooks status',
+    )) as CommandEffect;
     expect(effect.type).toBe('display');
     if (effect.type !== 'display') return;
     expect(effect.text).toBe(describeHooksStatus(provider.events()));
@@ -179,7 +189,9 @@ describe('CommandRouter.route', () => {
 
   it('routes /help to a display effect listing commands', async () => {
     const { registry, markdown } = registryWithMarkdown(markdownCommand('review', 'Review {{1}}.'));
-    const effect = (await router({ registry, markdownCommands: markdown }).route('/help')) as CommandEffect;
+    const effect = (await router({ registry, markdownCommands: markdown }).route(
+      '/help',
+    )) as CommandEffect;
     expect(effect.type).toBe('display');
     if (effect.type !== 'display') return;
     // The help text is computed from the registry's live list, so it includes
@@ -203,7 +215,9 @@ describe('CommandRouter.route', () => {
   });
 
   it('expands a markdown command into a submit effect', async () => {
-    const { registry, markdown } = registryWithMarkdown(markdownCommand('review', 'Review {{1}}. Args: {{args}}.'));
+    const { registry, markdown } = registryWithMarkdown(
+      markdownCommand('review', 'Review {{1}}. Args: {{args}}.'),
+    );
     const effect = (await router({ registry, markdownCommands: markdown }).route(
       '/review src/a.ts --focus security',
     )) as CommandEffect;
@@ -220,7 +234,9 @@ describe('CommandRouter.route', () => {
   it('markdown command shadowing a builtin still routes through markdown expansion', async () => {
     const override = markdownCommand('help', 'overridden {{args}}');
     const { registry, markdown } = registryWithMarkdown(override);
-    const effect = (await router({ registry, markdownCommands: markdown }).route('/help me')) as CommandEffect;
+    const effect = (await router({ registry, markdownCommands: markdown }).route(
+      '/help me',
+    )) as CommandEffect;
     // {{args}} is the text after the command name, so it expands to "me".
     expect(effect).toEqual({ type: 'submit', message: 'overridden me' });
   });
@@ -250,7 +266,9 @@ describe('CommandRouter running/idle policy', () => {
   });
 
   it('allows /hooks status while running', async () => {
-    const effect = (await router({ runtimeState: RUNNING }).route('/hooks status')) as CommandEffect;
+    const effect = (await router({ runtimeState: RUNNING }).route(
+      '/hooks status',
+    )) as CommandEffect;
     expect(effect.type).toBe('display');
   });
 
@@ -262,7 +280,9 @@ describe('CommandRouter running/idle policy', () => {
   });
 
   it('still queues a reload while running (reload does not consume the pending message)', async () => {
-    expect(await router({ runtimeState: RUNNING }).route('/mcp reload')).toEqual({ type: 'reload' });
+    expect(await router({ runtimeState: RUNNING }).route('/mcp reload')).toEqual({
+      type: 'reload',
+    });
   });
 
   it('still queues /skill use while running (pending action slot)', async () => {
@@ -271,7 +291,9 @@ describe('CommandRouter running/idle policy', () => {
   });
 
   it('still expands a markdown command while running into a pending submit', async () => {
-    const { registry, markdown } = registryWithMarkdown(markdownCommand('review', 'Review {{args}}.'));
+    const { registry, markdown } = registryWithMarkdown(
+      markdownCommand('review', 'Review {{args}}.'),
+    );
     const effect = (await router({
       registry,
       markdownCommands: markdown,
@@ -285,6 +307,21 @@ describe('describeMcpStatus', () => {
   it('reports a helpful message when no servers are configured', () => {
     const text = describeMcpStatus([]);
     expect(text.toLowerCase()).toContain('no mcp');
+  });
+
+  it('shows the original-to-local tool mapping for one server', () => {
+    const text = describeMcpStatus([
+      {
+        id: 'github',
+        state: 'ready',
+        toolCount: 1,
+        toolNames: [
+          { originalName: 'search.code', localName: 'mcp__github__search_code__abcd1234' },
+        ],
+      },
+    ]);
+
+    expect(text).toContain('search.code -> mcp__github__search_code__abcd1234');
   });
 
   it('reports each server id, state and tool count', () => {
@@ -306,7 +343,9 @@ describe('describeHelp', () => {
         { kind: 'builtin', name: 'help', description: 'List commands' },
         { kind: 'builtin', name: 'clear', description: 'Clear' },
       ],
-      markdown: [{ kind: 'markdown', name: 'review', description: 'Review', argumentHint: '<path>' }],
+      markdown: [
+        { kind: 'markdown', name: 'review', description: 'Review', argumentHint: '<path>' },
+      ],
     };
     const text = describeHelp(summary);
     expect(text).toContain('help');

@@ -1424,6 +1424,42 @@ git add .github tests/performance package.json README.md AGENTS.md CLAUDE.md doc
 git commit -m "docs(m2-phase8): complete extension runtime acceptance"
 ```
 
+### Task 19: LLM stream idle timeout（M2-DEV-039）
+
+**Files:**
+
+- Modify: `src/llm/anthropic-protocol-adapter.ts`
+- Modify: `src/llm/errors.ts`
+- Modify: `tests/llm/adapter.test.ts`
+- Modify: `docs/M2/SPEC.md`
+- Modify: `docs/M2/CHECKLIST.md`
+- Modify: `docs/M2/HANDOFF.md`
+
+- [x] **Step 1: 先写失败测试**
+
+使用 Vitest fake timers 覆盖首事件超过 idle timeout、每个 event 重置 timeout、总时长超过 timeout
+但持续有事件，以及外部 Abort reason 优先。确认基线至少有一个测试失败。
+
+- [x] **Step 2: 在协议适配器的原始 stream 边界实现**
+
+默认连续 120 秒无原始 provider event 时 Abort SDK signal 并产生可恢复的
+`StreamIdleTimeoutError`；首事件前可重试，见过任一原始 event 后不可重试。不得给 Agent Loop
+增加 Provider 判断或总时长 timeout。
+
+- [x] **Step 3: 验证 retry 边界**
+
+首事件前 timeout 允许现有 `withPreStreamRetry` 决策；收到任意 event 后 timeout 不得自动重试。
+
+- [x] **Step 4: 运行聚焦与完整门禁**
+
+```bash
+pnpm test tests/llm/adapter.test.ts tests/llm/retry.test.ts
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm test:coverage
+```
+
 ---
 
 ## 执行总门禁

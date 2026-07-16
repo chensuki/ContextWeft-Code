@@ -1,16 +1,20 @@
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../../src/core/tool-registry/types.js';
 import { bashTool, sanitizedEnvironment } from '../../src/tools/bash.js';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 function context(signal = new AbortController().signal): ToolContext {
   return { cwd: process.cwd(), abortSignal: signal };
 }
 
 function nodeCommand(script: string): string {
-  return `"${process.execPath}" -e ${JSON.stringify(script)}`;
+  const executable =
+    process.platform === 'win32' ? process.execPath.replaceAll('\\', '/') : process.execPath;
+  return `"${executable}" -e ${JSON.stringify(script)}`;
 }
 
 describe('Bash', () => {

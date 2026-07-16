@@ -5,7 +5,9 @@ Messages 协议接入 Anthropic、GLM、DeepSeek 或 MiniMax，并允许模型�
 
 ## 安装
 
-要求 Node.js 20+ 和 pnpm。
+要求 Node.js 20+ 和 pnpm。Windows 还必须安装 Git for Windows，并确保 `Git\cmd` 在
+`PATH` 中；Bash 工具会显式使用 Git Bash，不会回退到 cmd、PowerShell 或 WSL。Hook 仍按
+M2 SPEC 使用当前平台 shell。
 
 ```bash
 pnpm install
@@ -59,6 +61,8 @@ P95。所有指标均排除 MCP 网络连接。脚本会在 P95 超阈值时把�
 
 Agent Loop 只认识统一的 `LlmClient`，不知道当前厂商。Provider Profile 负责端点和认证差异，
 ToolRegistry 则统一完成 schema 校验、权限检查、超时和结构化错误处理。
+LLM 连续 120 秒没有任何原始 stream event 时会中止当前请求；任一 event 都会重置计时，
+因此持续有活动的长响应不会因总时长被截断。
 
 ## M2 扩展运行时
 

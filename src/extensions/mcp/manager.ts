@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Logger } from '../../lib/logger.js';
+import { redactSensitive } from '../../lib/logger.js';
 import type { Tool } from '../../core/tool-registry/types.js';
 import type {
   McpServerConfig,
@@ -17,6 +18,7 @@ import type {
 } from '../config/types.js';
 import { resolveHeaderTemplates, resolveProcessEnvTemplates } from '../config/env-template.js';
 import { createMcpTool } from './tool-adapter.js';
+import { buildToolNameMap, type McpToolNameEntry } from './tool-name.js';
 import { McpClient, DEFAULT_CONNECT_TIMEOUT_MS } from './client.js';
 import {
   createStdioTransport,
@@ -40,6 +42,8 @@ export interface McpServerStatus {
   readonly transport: 'stdio' | 'streamable-http';
   readonly state: McpServerState;
   readonly toolCount: number;
+  /** Original server names and their local ToolRegistry names. */
+  readonly toolNames: readonly McpToolNameEntry[];
   /** Redacted error message present only when `state === 'error'`. */
   readonly error?: string;
 }
@@ -75,6 +79,7 @@ interface ManagedServer {
   readonly state: McpServerState;
   readonly client: McpClient | undefined;
   readonly tools: readonly Tool[];
+  readonly toolNames: readonly McpToolNameEntry[];
   readonly error: string | undefined;
   readonly pid: number | null;
   readonly fingerprint: string;
@@ -191,10 +196,16 @@ function buildLocalTools(
   serverId: string,
   definitions: readonly McpToolDefinition[],
   client: McpClient,
-): readonly Tool[] {
-  return definitions.map((definition) =>
-    createMcpTool(serverId, definition, client.callerFor(definition.name)),
-  );
+): { readonly tools: readonly Tool[]; readonly toolNames: readonly McpToolNameEntry[] } {
+  const nameMap = buildToolNameMap(serverId, definitions);
+  return Object.freeze({
+    tools: Object.freeze(
+      definitions.map((definition) =>
+        createMcpTool(serverId, definition, client.callerFor(definition.name)),
+      ),
+    ),
+    toolNames: Object.freeze([...nameMap.values()].map((entry) => Object.freeze({ ...entry }))),
+  });
 }
 
 /** Creates a ready shared-server record with one manager reference. */
@@ -203,6 +214,7 @@ function readyServer(input: {
   readonly config: McpServerConfig;
   readonly client: McpClient;
   readonly tools: readonly Tool[];
+  readonly toolNames: readonly McpToolNameEntry[];
   readonly pid: number | null;
   readonly fingerprint: string;
   readonly controller: AbortController;
@@ -223,13 +235,16 @@ function failedServer(
   fingerprint: string,
   error: unknown,
 ): ManagedServer {
-  const message = error instanceof Error ? error.message : 'MCP server failed to connect';
+  const message = redactMcpStatusError(
+    error instanceof Error ? error.message : 'MCP server failed to connect',
+  );
   return {
     id,
     config,
     state: 'error',
     client: undefined,
     tools: [],
+    toolNames: [],
     error: message,
     pid: null,
     fingerprint,
@@ -239,13 +254,19 @@ function failedServer(
   };
 }
 
+/** Applies defense-in-depth redaction at the public MCP status boundary. */
+export function redactMcpStatusError(message: string): string {
+  const redacted = redactSensitive(message);
+  return typeof redacted === 'string' ? redacted : 'MCP server failed';
+}
+
 /** Closes one partially connected client without exposing transport details. */
 async function closeFailedClient(
   client: McpClient,
   controller: AbortController,
   pid: number | null,
 ): Promise<void> {
-  if (pid !== null) terminateProcessTree(pid);
+  if (pid !== null) await terminateProcessTree(pid);
   controller.abort(new Error('MCP connection failed'));
   await client.close().catch(() => undefined);
 }
@@ -270,6 +291,7 @@ async function connectOne(
       state: 'disabled',
       client: undefined,
       tools: [],
+      toolNames: [],
       error: undefined,
       pid: null,
       fingerprint,
@@ -300,12 +322,13 @@ async function connectStdio(
     const discovered = await client.listTools();
     const filtered = filterMcpTools(id, discovered, config.allowTools, config.denyTools);
     if ('error' in filtered) throw filtered.error;
-    const tools = buildLocalTools(id, filtered.kept, client);
+    const local = buildLocalTools(id, filtered.kept, client);
     return readyServer({
       id,
       config,
       client,
-      tools,
+      tools: local.tools,
+      toolNames: local.toolNames,
       pid: built.pid(),
       fingerprint,
       controller,
@@ -360,12 +383,13 @@ async function connectHttp(
     const discovered = await client.listTools();
     const filtered = filterMcpTools(id, discovered, config.allowTools, config.denyTools);
     if ('error' in filtered) throw filtered.error;
-    const tools = buildLocalTools(id, filtered.kept, client);
+    const local = buildLocalTools(id, filtered.kept, client);
     return readyServer({
       id,
       config,
       client,
-      tools,
+      tools: local.tools,
+      toolNames: local.toolNames,
       pid: null,
       fingerprint,
       controller,
@@ -386,7 +410,8 @@ function toStatus(server: ManagedServer): McpServerStatus {
     transport: server.config.transport,
     state: server.state,
     toolCount: server.tools.length,
-    ...(server.error !== undefined ? { error: server.error } : {}),
+    toolNames: Object.freeze([...server.toolNames]),
+    ...(server.error !== undefined ? { error: redactMcpStatusError(server.error) } : {}),
   };
 }
 
@@ -490,7 +515,7 @@ class McpManager implements McpManagerView {
       const message = error instanceof Error ? error.message : 'close failed';
       this.#logger.warn(`MCP server "${server.id}" close error during ${detail}`, { message });
     }
-    if (server.pid !== null) terminateProcessTree(server.pid);
+    if (server.pid !== null) await terminateProcessTree(server.pid);
   }
 }
 

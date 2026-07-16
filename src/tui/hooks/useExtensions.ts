@@ -35,6 +35,10 @@ export interface ExtensionProjection {
   readonly activeSkillNames: readonly string[];
   /** Redacted MCP server summaries for the status component. */
   readonly serverSummaries: readonly ExtensionServerSummary[];
+  /** Redacted notices from the most recently activated generation. */
+  readonly notices: readonly string[];
+  /** Redacted reason from the most recent failed reload. */
+  readonly lastReloadError?: string;
 }
 
 /** Callbacks the extension hook uses to mutate conversation/session state. */
@@ -155,10 +159,7 @@ export function useExtensions(projection: ExtensionProjection | null): {
 }
 
 /** Builds a CommandRouter pinned to the projection and runtime state. */
-function buildRouter(
-  projection: ExtensionProjection,
-  state: ConversationState,
-): CommandRouter {
+function buildRouter(projection: ExtensionProjection, state: ConversationState): CommandRouter {
   const runtimeState: CommandRuntimeState = {
     status: state.status,
     ...(state.pendingMessage !== null ? { hasPendingMessage: true } : {}),

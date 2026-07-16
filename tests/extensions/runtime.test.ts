@@ -27,6 +27,7 @@ import type {
   CommandDefinition,
 } from '../../src/extensions/commands/types.js';
 import type { SkillRegistryView, SkillSummary } from '../../src/extensions/skills/types.js';
+import { createSessionExtensionController } from '../../src/extensions/skills/session-state.js';
 import type { HookRegistryView } from '../../src/extensions/hooks/types.js';
 import type { McpManagerView, McpServerStatus } from '../../src/extensions/mcp/manager.js';
 import { createHookRegistry } from '../../src/extensions/hooks/loader.js';
@@ -41,6 +42,7 @@ function emptyCommandRegistry(): CommandRegistryView {
   return Object.freeze({
     list: () => empty,
     get: () => undefined,
+    markdownCommands: () => new Map(),
   });
 }
 
@@ -49,6 +51,21 @@ function emptySkillRegistry(): SkillRegistryView {
   return Object.freeze({
     list: () => empty,
     get: () => undefined,
+  });
+}
+
+function skillRegistry(name: string, body: string): SkillRegistryView {
+  const skill = Object.freeze({
+    name,
+    description: `${name} description`,
+    root: `/skills/${name}`,
+    body,
+    filePath: `/skills/${name}/SKILL.md`,
+    source: 'project' as const,
+  });
+  return Object.freeze({
+    list: () => Object.freeze([{ name, description: skill.description }]),
+    get: (requested: string) => (requested === name ? skill : undefined),
   });
 }
 
@@ -154,6 +171,7 @@ function snapshot(
       transport: 'stdio' as const,
       state: 'ready' as const,
       toolCount: 0,
+      toolNames: [],
     })),
   );
   return Object.freeze({
@@ -309,6 +327,52 @@ describe('ExtensionRuntime — rollback on candidate failure', () => {
     await expect(failingRuntime.reload('manual')).rejects.toThrow(ReloadError);
     // The candidate manager must be closed so no MCP connection leaks.
     expect(candidateManager.closed()).toBe(true);
+  });
+});
+
+describe('ExtensionRuntime — atomic session and observable reload state', () => {
+  it('does not reconcile session skills until a pending generation activates', async () => {
+    const source = createMutableGenerationSource({
+      ...snapshot(['old']),
+      skills: skillRegistry('review', 'old body'),
+    });
+    const session = createSessionExtensionController();
+    session.activate({ name: 'review', body: 'old body' });
+    const runtime = await createExtensionRuntime({
+      source,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      buildGenerationView: (input) => buildToolView([...input.mcpTools]),
+      composeExtensionContext: () => Object.freeze([]),
+      sessionState: session,
+    });
+    const lease = runtime.beginTurn();
+    source.set(snapshot(['new']));
+
+    const result = await runtime.reload('manual');
+
+    expect(result.pending).toBe(true);
+    expect(session.snapshot().activeSkillNames).toEqual(['review']);
+    await lease.release();
+    expect(session.snapshot().activeSkillNames).toEqual([]);
+  });
+
+  it('publishes redacted reload errors and clears them after a successful activation', async () => {
+    const source = createMutableGenerationSource(snapshot(['old']));
+    const runtime = await createFixtureRuntime(source);
+    const revisions: number[] = [];
+    const unsubscribe = runtime.subscribe(() => revisions.push(runtime.status.revision));
+    source.setInvalid('token=visible-secret reload failed');
+
+    await expect(runtime.reload('manual')).rejects.toThrow(ReloadError);
+
+    expect(runtime.status.lastReloadError).toContain('[REDACTED]');
+    expect(runtime.status.lastReloadError).not.toContain('visible-secret');
+    expect(revisions.length).toBeGreaterThan(0);
+
+    source.set(snapshot(['fixed']));
+    await runtime.reload('manual');
+    expect(runtime.status.lastReloadError).toBeUndefined();
+    unsubscribe();
   });
 });
 

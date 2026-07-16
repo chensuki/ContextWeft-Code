@@ -58,7 +58,7 @@ describe('normalizeMcpResult content normalization', () => {
     expect(normalized.content).not.toContain('BBBB');
   });
 
-  it('projects resource links to uri/name/mime only', () => {
+  it('preserves resource-link description metadata without reading a resource body', () => {
     const normalized = normalizeMcpResult(
       result({
         content: [
@@ -67,7 +67,7 @@ describe('normalizeMcpResult content normalization', () => {
             uri: 'file:///demo.txt',
             name: 'demo',
             mimeType: 'text/plain',
-            description: 'secret description body',
+            description: 'Project documentation',
           },
         ],
       }),
@@ -75,7 +75,7 @@ describe('normalizeMcpResult content normalization', () => {
     expect(normalized.content).toContain('file:///demo.txt');
     expect(normalized.content).toContain('demo');
     expect(normalized.content).toContain('text/plain');
-    expect(normalized.content).not.toContain('secret description body');
+    expect(normalized.content).toContain('Project documentation');
   });
 
   it('projects embedded resources with text without the full blob', () => {

@@ -36,6 +36,20 @@ export class AuthError extends LLMError {}
 export class ProtocolError extends LLMError {}
 export class ContextLimitError extends LLMError {}
 
+/** Recoverable failure raised when a provider stream stops producing events. */
+export class StreamIdleTimeoutError extends LLMError {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number, provider: LlmProvider, retryable = true) {
+    super(`LLM stream idle timeout after ${timeoutMs}ms`, {
+      recoverable: true,
+      retryable,
+      provider,
+    });
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);

@@ -1,6 +1,7 @@
 import type { Instance } from 'ink';
 import { createRuntime, resolveLogLevel, type Runtime } from './bootstrap.js';
 import { createLogger } from './lib/logger.js';
+import { createExtensionProjection } from './tui/extension-projection.js';
 import { renderApp } from './tui/index.js';
 
 /**
@@ -26,13 +27,17 @@ async function start(): Promise<void> {
 
   try {
     logger = createLogger({ level: resolveLogLevel(process.env.LOG_LEVEL) });
-    runtime = await createRuntime({ logger });
+    const activeRuntime = await createRuntime({ logger });
+    runtime = activeRuntime;
     const instance = renderApp({
-      llmClient: runtime.llmClient,
-      toolRegistry: runtime.extensions.currentGeneration.tools,
-      systemPrompt: runtime.systemPrompt,
+      llmClient: activeRuntime.llmClient,
+      toolRegistry: activeRuntime.extensions.currentGeneration.tools,
+      systemPrompt: activeRuntime.systemPrompt,
       cwd: process.cwd(),
-      extensions: { runtime: runtime.extensions },
+      extensions: { runtime: activeRuntime.extensions },
+      extensionProjection: () =>
+        createExtensionProjection(activeRuntime.extensions, activeRuntime.session),
+      sessionController: activeRuntime.session,
     });
     inkRef.instance = instance;
     await instance.waitUntilExit();

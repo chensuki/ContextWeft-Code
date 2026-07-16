@@ -115,7 +115,11 @@ describe('loadMarkdownCommands', () => {
 
   it('rejects a missing template variable during expansion', async () => {
     const dir = await makeTempDir();
-    await writeCommand(dir, 'review', '---\nname: review\ndescription: Review\n---\nReview {{path}}.\n');
+    await writeCommand(
+      dir,
+      'review',
+      '---\nname: review\ndescription: Review\n---\nReview {{path}}.\n',
+    );
     const commands = await loadMarkdownCommands({ userCommands: dir, projectCommands: '' });
     const review = commands[0] as LoadedMarkdownCommand;
     expect(() => review.expand({ positionals: [], named: {}, args: '' })).toThrow(
@@ -158,7 +162,10 @@ describe('createCommandRegistry', () => {
       allowCommandOverrides: [],
     });
 
-    const names = registry.list().map((command) => command.name).sort();
+    const names = registry
+      .list()
+      .map((command) => command.name)
+      .sort();
     expect(names).toContain('review');
     expect(names).toContain('summarize');
     expect(names).toEqual(expect.arrayContaining([...BUILTIN_COMMAND_NAMES]));
@@ -186,6 +193,7 @@ describe('createCommandRegistry', () => {
 
     const review = registry.get('review');
     expect(review?.description).toBe('Project');
+    expect(registry.markdownCommands().get('review')?.body).toContain('Project {{args}}.');
   });
 
   it('rejects a markdown command that overrides a builtin without authorization', async () => {
@@ -244,16 +252,8 @@ describe('createCommandRegistry', () => {
 
   it('rejects duplicate command names within the same level', async () => {
     const userDir = await makeTempDir();
-    await writeCommand(
-      userDir,
-      'review',
-      '---\nname: shared\ndescription: First\n---\nbody\n',
-    );
-    await writeCommand(
-      userDir,
-      'second',
-      '---\nname: shared\ndescription: Second\n---\nbody\n',
-    );
+    await writeCommand(userDir, 'review', '---\nname: shared\ndescription: First\n---\nbody\n');
+    await writeCommand(userDir, 'second', '---\nname: shared\ndescription: Second\n---\nbody\n');
 
     await expect(
       createCommandRegistry({

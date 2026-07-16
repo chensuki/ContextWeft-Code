@@ -37,7 +37,11 @@ import { createRuntime, type CreateRuntimeOptions } from '../../src/bootstrap.js
 
 function emptyCommandRegistry(): CommandRegistryView {
   const empty: readonly CommandDefinition[] = Object.freeze([]);
-  return Object.freeze({ list: () => empty, get: () => undefined });
+  return Object.freeze({
+    list: () => empty,
+    get: () => undefined,
+    markdownCommands: () => new Map(),
+  });
 }
 
 function emptySkillRegistry(): SkillRegistryView {
@@ -86,6 +90,10 @@ function createFakeRuntime(): ExtensionRuntime {
   return {
     get currentGeneration(): RuntimeGeneration {
       return active;
+    },
+    status: Object.freeze({ revision: 0, notices: Object.freeze([]) }),
+    subscribe(): () => void {
+      return () => undefined;
     },
     beginTurn(): TurnLease {
       const generation = active;

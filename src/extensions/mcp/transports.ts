@@ -16,18 +16,14 @@
  *  - errors surfaced to callers are redacted and never embed the full command
  *    line, environment values or transport payloads.
  */
-import { spawn } from 'node:child_process';
-import process from 'node:process';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Logger } from '../../lib/logger.js';
 import { redactSensitive } from '../../lib/logger.js';
+export { terminateProcessTree } from '../../lib/process-tree.js';
 import { ExtensionConfigError } from '../errors.js';
-import type {
-  StdioMcpServerConfig,
-  StreamableHttpMcpServerConfig,
-} from '../config/types.js';
+import type { StdioMcpServerConfig, StreamableHttpMcpServerConfig } from '../config/types.js';
 
 /** Names that must never be forwarded to an MCP child process (SPEC §11.5 / §13). */
 const SENSITIVE_ENV_NAME_PATTERN = /(API_KEY|TOKEN|SECRET|PASSWORD)$/iu;
@@ -69,7 +65,11 @@ export function buildStdioEnvironment(
 }
 
 /** Forwards bounded, redacted child-process stderr lines to the logger. */
-function attachStderrForward(transport: StdioClientTransport, logger: Logger, serverId: string): void {
+function attachStderrForward(
+  transport: StdioClientTransport,
+  logger: Logger,
+  serverId: string,
+): void {
   const stream = transport.stderr;
   if (stream === null) return;
   let buffer = '';
@@ -94,9 +94,10 @@ function attachStderrForward(transport: StdioClientTransport, logger: Logger, se
 function forwardStderrLine(line: string, logger: Logger, serverId: string): void {
   const trimmed = line.trim();
   if (trimmed.length === 0) return;
-  const bounded = trimmed.length > MAX_STDERR_LINE_BYTES
-    ? `${trimmed.slice(0, MAX_STDERR_LINE_BYTES)}…[truncated]`
-    : trimmed;
+  const bounded =
+    trimmed.length > MAX_STDERR_LINE_BYTES
+      ? `${trimmed.slice(0, MAX_STDERR_LINE_BYTES)}…[truncated]`
+      : trimmed;
   logger.warn(`MCP server "${serverId}" stderr`, { line: String(redactSensitive(bounded)) });
 }
 
@@ -134,39 +135,6 @@ export function createStdioTransport(input: StdioTransportInput): StdioClientTra
   });
   attachStderrForward(transport, logger, serverId);
   return transport;
-}
-
-/** Returns true when the platform requires tree-kill to terminate a child. */
-function isWindows(): boolean {
-  return process.platform === 'win32';
-}
-
-/**
- * Forcefully terminates a spawned process tree across platforms (SPEC §13).
- *
- * Mirrors the Bash tool's pattern: on Windows `taskkill /T /F` reaps the whole
- * process tree (MCP servers commonly spawn helpers); elsewhere `kill -PGID`
- * targets the detached process group. Both paths are best-effort and swallow
- * errors for already-dead processes.
- */
-export function terminateProcessTree(pid: number): void {
-  if (Number.isNaN(pid) || pid <= 0) return;
-  if (isWindows()) {
-    try {
-      spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      /* process already exited — nothing to terminate */
-    }
-    return;
-  }
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
-    /* process group already exited — nothing to terminate */
-  }
 }
 
 /** Generic transport contract produced by this module (Task 13 adds HTTP). */
@@ -252,9 +220,7 @@ export interface StreamableHttpTransportInput {
  * transport; they are deliberately not copied onto any status or error path, so
  * a connection failure surfaces a redacted message free of header values.
  */
-export function createStreamableHttpTransport(
-  input: StreamableHttpTransportInput,
-): Transport {
+export function createStreamableHttpTransport(input: StreamableHttpTransportInput): Transport {
   const url = assertHttpEndpointUrl(input.config.url);
   // `requestInit` is the SDK-supported hook for static headers on every request.
   // We freeze the headers object so later mutation of caller-owned state cannot

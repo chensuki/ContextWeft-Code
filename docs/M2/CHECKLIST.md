@@ -15,6 +15,10 @@
 - [x] **A.8** 所有 M1 单测和 e2e 继续通过
 - [x] **A.9** 所有源文件 ≤ 800 行、函数 ≤ 50 行，无 `any`、裸 `console.*`、TODO/FIXME
 - [x] **A.10** `src/core` 和 Agent Loop 不导入 MCP SDK、YAML、AJV transport 实现
+- [x] **A.11** LLM stream 连续 120 秒无原始 event 时 Abort SDK 请求并返回可恢复错误
+- [x] **A.12** 任意原始 event 重置 idle timeout；活跃长响应不受总时长限制
+- [x] **A.13** 首事件前 timeout 可走 pre-stream retry；首事件后 timeout 不重放 Turn
+- [x] **A.14** 用户 cancel reason 优先于 idle timeout，相关 fake-timer 单测通过
 
 ## B. ToolRegistry 与 generation
 
@@ -103,7 +107,7 @@
 - [x] **G.3** 不实现或自动回退 legacy SSE
 - [x] **G.4** 每个 Server 独立 Client/Transport，一个失败不影响其他 Server 或内置工具
 - [x] **G.5** Server 状态覆盖 disabled/connecting/ready/error/closing
-- [x] **G.6** status 只显示 ID、transport、工具数量和脱敏错误
+- [x] **G.6** status 只显示 ID、transport、工具数量、工具名映射和脱敏错误
 - [x] **G.7** `allowTools` 缺失时允许全部；存在时精确过滤；denyTools 最终优先
 - [x] **G.8** allow/deny 引用不存在工具时 candidate 失败
 - [x] **G.9** 本地工具名使用 `mcp__<serverId>__<toolName>` 或稳定 hash 后缀
@@ -112,7 +116,7 @@
 - [x] **G.12** MCP tool proxy 只通过 ToolRegistryView 执行
 - [x] **G.13** text 与 stable structuredContent 被保留且总量 ≤ 50KiB
 - [x] **G.14** image/audio/blob 不把 base64 写入上下文，只保留有界元数据
-- [x] **G.15** resource/resource-link 只保留 URI/name/MIME 等元数据
+- [x] **G.15** resource/resource-link 只保留 URI/name/MIME/description 等安全元数据
 - [x] **G.16** MCP isError、断线、timeout、Abort、协议错误映射正确
 - [x] **G.17** STDIO 子进程环境只加入显式配置，stderr 不裸 inherit
 - [x] **G.18** Streamable HTTP Header 正确发送但不出现在日志/错误/结果

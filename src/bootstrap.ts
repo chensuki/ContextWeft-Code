@@ -62,6 +62,7 @@ const DEFAULT_SESSION_END_TIMEOUT_MS = 5_000;
 export type SessionHookRunner = (
   event: HookEvent,
   generationId: number,
+  abortSignal: AbortSignal,
 ) => Promise<CoreHookEventResult>;
 
 /** The fully assembled runtime handed to the CLI entry point (SPEC §5.1). */
@@ -69,6 +70,8 @@ export interface Runtime {
   readonly config: LlmConfig;
   readonly llmClient: LlmClient;
   readonly extensions: ExtensionRuntime;
+  /** Session-level Skill state shared by tools, prompt composition, and TUI commands. */
+  readonly session: SessionExtensionController;
   readonly systemPrompt: string;
   /** Tears down watcher, candidate reload, MCP clients and hooks once. */
   close(): Promise<void>;
@@ -89,6 +92,8 @@ export interface CreateRuntimeOptions {
    * skipped entirely — used by tests to drive the real assembly path offline.
    */
   readonly extensions?: ExtensionRuntime;
+  /** Session controller paired with an injected extension runtime (tests/embedding). */
+  readonly sessionController?: SessionExtensionController;
   /**
    * Session-hook runner. Defaults to a {@link createHookRunner} bound to the
    * current generation's hooks; tests inject a recorder.
@@ -163,9 +168,13 @@ export async function createRuntime(options?: CreateRuntimeOptions): Promise<Run
   const config = loadLlmConfig(env);
   const llmClient = createLlmClient(config, logger);
 
-  const { extensions, watcher } =
+  const { extensions, watcher, session } =
     options?.extensions !== undefined
-      ? { extensions: options.extensions, watcher: undefined as ExtensionWatcher | undefined }
+      ? {
+          extensions: options.extensions,
+          watcher: undefined as ExtensionWatcher | undefined,
+          session: options.sessionController ?? createSessionExtensionController(),
+        }
       : await buildExtensionRuntime(env, logger, cwd, homeDir);
 
   const sessionEndTimeoutMs = options?.sessionEndTimeoutMs ?? DEFAULT_SESSION_END_TIMEOUT_MS;
@@ -173,6 +182,7 @@ export async function createRuntime(options?: CreateRuntimeOptions): Promise<Run
     config,
     llmClient,
     extensions,
+    session,
     buildSystemPrompt(),
     logger,
     cwd,
@@ -197,6 +207,7 @@ class RuntimeImpl implements Runtime {
     readonly config: LlmConfig,
     readonly llmClient: LlmClient,
     readonly extensions: ExtensionRuntime,
+    readonly session: SessionExtensionController,
     readonly systemPrompt: string,
     logger: Logger,
     cwd: string,
@@ -215,7 +226,11 @@ class RuntimeImpl implements Runtime {
   async start(): Promise<void> {
     const generation = this.extensions.currentGeneration;
     try {
-      const result = await this.#runSessionHook('SessionStart', generation.id);
+      const result = await this.#runSessionHook(
+        'SessionStart',
+        generation.id,
+        new AbortController().signal,
+      );
       const context = redactSensitive(result.context);
       if (typeof context === 'string' && context.length > 0) {
         this.extensions.appendSessionHookContext?.(context);
@@ -251,10 +266,12 @@ class RuntimeImpl implements Runtime {
   /** Runs SessionEnd against the active generation with a best-effort timeout. */
   async #runSessionEnd(): Promise<void> {
     const generation = this.extensions.currentGeneration;
+    const controller = new AbortController();
     try {
       await withTimeout(
-        this.#runSessionHook('SessionEnd', generation.id),
+        this.#runSessionHook('SessionEnd', generation.id, controller.signal),
         this.#sessionEndTimeoutMs,
+        () => controller.abort(new Error('SessionEnd timed out')),
       );
     } catch (error) {
       this.#logger.warn('SessionEnd hook failed or timed out', { error: summarize(error) });
@@ -275,6 +292,7 @@ async function buildExtensionRuntime(
 ): Promise<{
   readonly extensions: ExtensionRuntime;
   readonly watcher: ExtensionWatcher | undefined;
+  readonly session: SessionExtensionController;
 }> {
   const paths = resolveConfigPaths(homeDir, cwd);
   const session = createSessionExtensionController();
@@ -293,7 +311,7 @@ async function buildExtensionRuntime(
   // Attach the file watcher to the same reload entry point the `/mcp reload`
   // command uses (SPEC §7). Watcher errors are logged so startup still succeeds.
   const watcher = await attachWatcher(paths, runtime, logger);
-  return { extensions: runtime, watcher };
+  return { extensions: runtime, watcher, session };
 }
 
 /** Starts the config watcher; returns the handle (undefined on failure). */
@@ -426,11 +444,13 @@ function buildGenerationHookRunner(
 }
 
 /** Narrows an extensions Hook runner to the core tool-pipeline contract. */
-function adaptHookRunner(runner: ExtensionHookRunnerView): CoreHookRunnerView {
+export function adaptHookRunner(runner: ExtensionHookRunnerView): CoreHookRunnerView {
   const runEvent = (
     event: ToolHookEvent,
     payload: { readonly cwd: string; readonly toolName: string; readonly input: unknown },
-  ): Promise<CoreHookEventResult> => runner.runEvent(event, payload).then(toCoreHookResult);
+    abortSignal?: AbortSignal,
+  ): Promise<CoreHookEventResult> =>
+    runner.runEvent(event, payload, abortSignal).then(toCoreHookResult);
   return Object.freeze({ runEvent });
 }
 
@@ -474,7 +494,11 @@ function defaultSessionHookRunner(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): SessionHookRunner {
-  return async (event: HookEvent, generationId: number): Promise<CoreHookEventResult> => {
+  return async (
+    event: HookEvent,
+    generationId: number,
+    abortSignal: AbortSignal,
+  ): Promise<CoreHookEventResult> => {
     const generation = runtime.extensions.currentGeneration;
     if (generation.id !== generationId) {
       return emptyHookResult();
@@ -484,7 +508,7 @@ function defaultSessionHookRunner(
     const runner = createHookRunner(hooks, {
       cwd,
       env,
-      abortSignal: new AbortController().signal,
+      abortSignal,
     });
     return runSessionEvent(runner, event, logger, cwd);
   };
@@ -519,10 +543,15 @@ async function runSessionEvent(
 // ---------------------------------------------------------------------------
 
 /** Races a promise against a timeout, rejecting on expiry. */
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<T> {
   if (timeoutMs <= 0) return promise;
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
+      onTimeout?.();
       reject(new Error(`timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     promise.then(

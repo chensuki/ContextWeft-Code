@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AuthError,
   ContextLimitError,
-  LLMError,
   mapSdkError,
   RateLimitError,
+  StreamIdleTimeoutError,
 } from '../../src/llm/errors.js';
 import { withPreStreamRetry } from '../../src/llm/retry.js';
 import type { LlmClient, LlmStreamEvent, LlmStreamRequest } from '../../src/llm/types.js';
@@ -69,7 +69,7 @@ describe('withPreStreamRetry', () => {
       async *stream() {
         attempts += 1;
         yield { type: 'text_delta', text: 'partial' };
-        throw new LLMError('disconnected', { retryable: true, recoverable: true });
+        throw new StreamIdleTimeoutError(120_000, 'anthropic');
       },
     };
     const retrying = withPreStreamRetry(client, {
@@ -78,8 +78,29 @@ describe('withPreStreamRetry', () => {
       random: () => 0.5,
     });
 
-    await expect(collect(retrying)).rejects.toThrow('disconnected');
+    await expect(collect(retrying)).rejects.toThrow('idle timeout');
     expect(attempts).toBe(1);
+  });
+
+  it('retries an idle timeout emitted before the first stream event', async () => {
+    let attempts = 0;
+    const client: LlmClient = {
+      async *stream() {
+        attempts += 1;
+        if (attempts === 1) {
+          yield { type: 'error', error: new StreamIdleTimeoutError(120_000, 'anthropic') };
+          return;
+        }
+        yield { type: 'text_delta', text: 'recovered' };
+      },
+    };
+    const retrying = withPreStreamRetry(client, {
+      maxRetries: 1,
+      delay: async () => undefined,
+    });
+
+    expect(await collect(retrying)).toEqual([{ type: 'text_delta', text: 'recovered' }]);
+    expect(attempts).toBe(2);
   });
 
   it('never retries an aborted request', async () => {

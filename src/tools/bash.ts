@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
 import type { ToolResult } from '../core/types.js';
-import { TOOL_RESULT_SCHEMA, toolFailure } from './_utils.js';
+import { resolveGitBashPath } from '../lib/git-bash.js';
+import { terminateProcessTree } from '../lib/process-tree.js';
+import { TOOL_RESULT_SCHEMA, ToolOperationError, toolFailure } from './_utils.js';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const DEFAULT_BASH_TIMEOUT_MS = 30_000;
@@ -43,24 +45,19 @@ export function sanitizedEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
   );
 }
 
-function terminateProcess(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  if (process.platform === 'win32') {
-    try {
-      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      child.kill('SIGTERM');
-    }
-    return;
-  }
+/** Resolves the required Windows Bash while preserving a recoverable ToolResult. */
+function resolveWindowsBash(env: NodeJS.ProcessEnv): string {
   try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    child.kill('SIGTERM');
+    return resolveGitBashPath(env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Git Bash is required on Windows';
+    throw new ToolOperationError(message, true);
   }
+}
+
+function terminateProcess(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return Promise.resolve();
+  return terminateProcessTree(child.pid, () => child.kill('SIGTERM'));
 }
 
 function resultFromExit(
@@ -87,31 +84,40 @@ function resultFromExit(
 function executeCommand(input: BashInput, context: ToolContext): Promise<ToolResult> {
   return new Promise((resolve, reject) => {
     const output = new BoundedOutput();
-    const child = spawn(input.command, {
+    const env = sanitizedEnvironment(process.env);
+    const common = {
       cwd: context.cwd,
-      shell: true,
-      env: sanitizedEnvironment(process.env),
+      env,
       windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
+      detached: true,
+    } as const;
+    const child =
+      process.platform === 'win32'
+        ? spawn(resolveWindowsBash(env), ['-lc', input.command], common)
+        : spawn(input.command, { ...common, shell: true });
     let timedOut = false;
     let cancelled = false;
+    let termination: Promise<void> | undefined;
+    const requestTermination = (): void => {
+      termination ??= terminateProcess(child);
+    };
     const timeout = setTimeout(() => {
       timedOut = true;
-      terminateProcess(child);
+      requestTermination();
     }, input.timeout ?? DEFAULT_BASH_TIMEOUT_MS);
     const onAbort = (): void => {
       cancelled = true;
-      terminateProcess(child);
+      requestTermination();
     };
     context.abortSignal.addEventListener('abort', onAbort, { once: true });
     if (context.abortSignal.aborted) onAbort();
     child.stdout?.on('data', (chunk: Buffer) => output.append(chunk));
     child.stderr?.on('data', (chunk: Buffer) => output.append(chunk));
     child.once('error', reject);
-    child.once('close', (code, signal) => {
+    child.once('close', async (code, signal) => {
       clearTimeout(timeout);
       context.abortSignal.removeEventListener('abort', onAbort);
+      await termination;
       resolve(resultFromExit(output, code, signal, timedOut, cancelled));
     });
   });

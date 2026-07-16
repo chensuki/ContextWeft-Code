@@ -1,13 +1,6 @@
 import { CommandParseError } from './parser.js';
-import {
-  loadMarkdownCommands,
-  type LoadMarkdownCommandsInput,
-} from './markdown-loader.js';
-import type {
-  CommandDefinition,
-  CommandRegistryView,
-  LoadedMarkdownCommand,
-} from './types.js';
+import { loadMarkdownCommands, type LoadMarkdownCommandsInput } from './markdown-loader.js';
+import type { CommandDefinition, CommandRegistryView, LoadedMarkdownCommand } from './types.js';
 
 /**
  * Names of built-in commands shipped with the CLI (SPEC §8.2).
@@ -16,13 +9,7 @@ import type {
  * in canonical lowercase form. The list is the single source of truth for the
  * builtin-override authorization check (SPEC §8.4).
  */
-export const BUILTIN_COMMAND_NAMES = [
-  'help',
-  'clear',
-  'mcp',
-  'skill',
-  'hooks',
-] as const;
+export const BUILTIN_COMMAND_NAMES = ['help', 'clear', 'mcp', 'skill', 'hooks'] as const;
 
 const BUILTIN_NAME_SET: ReadonlySet<string> = new Set(BUILTIN_COMMAND_NAMES);
 
@@ -36,8 +23,16 @@ export interface BuiltinCommandEntry {
 const DEFAULT_BUILTIN_ENTRIES: readonly BuiltinCommandEntry[] = [
   { name: 'help', description: 'List available commands and skills' },
   { name: 'clear', description: 'Clear the in-memory conversation and active skills' },
-  { name: 'mcp', description: 'Inspect, list, and reload MCP servers', argumentHint: 'list|status [server]|reload' },
-  { name: 'skill', description: 'List, activate, or disable skills', argumentHint: 'list|use <name> [task]|disable <name>' },
+  {
+    name: 'mcp',
+    description: 'Inspect, list, and reload MCP servers',
+    argumentHint: 'list|status [server]|reload',
+  },
+  {
+    name: 'skill',
+    description: 'List, activate, or disable skills',
+    argumentHint: 'list|use <name> [task]|disable <name>',
+  },
   { name: 'hooks', description: 'Show configured lifecycle hooks', argumentHint: 'status' },
 ];
 
@@ -83,10 +78,7 @@ function filterByDirectory(
 }
 
 /** Throws when two commands share a name within the same layer. */
-function rejectDuplicates(
-  commands: readonly LoadedMarkdownCommand[],
-  layer: string,
-): void {
+function rejectDuplicates(commands: readonly LoadedMarkdownCommand[], layer: string): void {
   const seen = new Set<string>();
   for (const command of commands) {
     if (seen.has(command.frontmatter.name)) {
@@ -141,15 +133,21 @@ export async function createCommandRegistry(
 
   const builtinEntries = input.builtinEntries ?? DEFAULT_BUILTIN_ENTRIES;
   const byName = new Map<string, CommandDefinition>();
+  const markdownByName = new Map<string, LoadedMarkdownCommand>();
   for (const entry of builtinEntries) byName.set(entry.name, toDefinition(entry));
-  for (const command of userCommands) byName.set(command.frontmatter.name, toMarkdownDefinition(command));
+  for (const command of userCommands) {
+    byName.set(command.frontmatter.name, toMarkdownDefinition(command));
+    markdownByName.set(command.frontmatter.name, command);
+  }
   for (const command of projectCommands) {
     byName.set(command.frontmatter.name, toMarkdownDefinition(command));
+    markdownByName.set(command.frontmatter.name, command);
   }
 
   const list = Object.freeze([...byName.values()]);
   return Object.freeze({
     list: () => list,
     get: (name: string): CommandDefinition | undefined => byName.get(name),
+    markdownCommands: () => new Map(markdownByName),
   });
 }

@@ -1,5 +1,5 @@
 import type { JsonValue } from '../core/types.js';
-import { mapSdkError, ProtocolError } from './errors.js';
+import { mapSdkError, ProtocolError, StreamIdleTimeoutError } from './errors.js';
 import { toAnthropicMessages } from './format.js';
 import type {
   LlmClient,
@@ -25,10 +25,61 @@ interface StreamState {
 export interface AnthropicProtocolAdapterOptions {
   readonly provider: LlmProvider;
   readonly model: string;
+  /** Test seam; production uses {@link DEFAULT_STREAM_IDLE_TIMEOUT_MS}. */
+  readonly streamIdleTimeoutMs?: number;
   readonly createStream: (
     params: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
   ) => AsyncIterable<unknown>;
+}
+
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+
+interface LinkedController {
+  readonly controller: AbortController;
+  dispose(): void;
+}
+
+/** Creates an SDK-facing controller while preserving the caller's Abort reason. */
+function linkAbortSignal(parent: AbortSignal): LinkedController {
+  const controller = new AbortController();
+  const forward = (): void => controller.abort(parent.reason ?? new Error('LLM request cancelled'));
+  if (parent.aborted) forward();
+  else parent.addEventListener('abort', forward, { once: true });
+  return {
+    controller,
+    dispose: () => parent.removeEventListener('abort', forward),
+  };
+}
+
+/** Waits for one raw event and aborts the SDK request when that wait goes idle. */
+function nextWithIdleTimeout<T>(
+  iterator: AsyncIterator<T>,
+  linked: AbortController,
+  timeoutMs: number,
+  provider: LlmProvider,
+  retryable: boolean,
+): Promise<IteratorResult<T>> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      linked.signal.removeEventListener('abort', onAbort);
+      callback();
+    };
+    const onAbort = (): void => finish(() => reject(linked.signal.reason));
+    const timer = setTimeout(() => {
+      linked.abort(new StreamIdleTimeoutError(timeoutMs, provider, retryable));
+    }, timeoutMs);
+    linked.signal.addEventListener('abort', onAbort, { once: true });
+    if (linked.signal.aborted) onAbort();
+    iterator.next().then(
+      (result) => finish(() => resolve(result)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+  });
 }
 
 function record(value: unknown, label: string): RawRecord {
@@ -185,25 +236,45 @@ function buildParams(model: string, request: LlmStreamRequest): Readonly<Record<
 
 export class AnthropicProtocolAdapter implements LlmClient {
   readonly #options: AnthropicProtocolAdapterOptions;
+  readonly #streamIdleTimeoutMs: number;
 
   constructor(options: AnthropicProtocolAdapterOptions) {
     this.#options = options;
+    this.#streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+    if (!Number.isFinite(this.#streamIdleTimeoutMs) || this.#streamIdleTimeoutMs <= 0) {
+      throw new RangeError('streamIdleTimeoutMs must be greater than zero');
+    }
   }
 
   /** Streams one SDK request and normalizes its protocol events. */
   async *stream(request: LlmStreamRequest): AsyncIterable<LlmStreamEvent> {
     const state: StreamState = { tools: new Map(), opaque: new Map(), stopReason: 'unknown' };
+    const linked = linkAbortSignal(request.abortSignal);
+    let observedRawEvent = false;
     try {
       const rawStream = this.#options.createStream(
         buildParams(this.#options.model, request),
-        request.abortSignal,
+        linked.controller.signal,
       );
-      for await (const raw of rawStream) {
+      const iterator = rawStream[Symbol.asyncIterator]();
+      while (true) {
+        const next = await nextWithIdleTimeout(
+          iterator,
+          linked.controller,
+          this.#streamIdleTimeoutMs,
+          this.#options.provider,
+          !observedRawEvent,
+        );
+        if (next.done) break;
+        observedRawEvent = true;
+        const raw = next.value;
         for (const event of normalizeEvent(raw, state)) yield event;
       }
     } catch (error) {
       if (request.abortSignal.aborted) throw request.abortSignal.reason ?? error;
       yield { type: 'error', error: mapSdkError(error, this.#options.provider) };
+    } finally {
+      linked.dispose();
     }
   }
 }

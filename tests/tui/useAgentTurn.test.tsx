@@ -7,7 +7,7 @@ import { reduceUiEvent, useAgentTurn } from '../../src/tui/hooks/useAgentTurn.js
 import type { LlmUiEvent } from '../../src/llm/types.js';
 import type { AgentUiState } from '../../src/tui/hooks/useAgentTurn.js';
 
-const EMPTY: AgentUiState = { text: '', toolCalls: [] };
+const EMPTY: AgentUiState = { items: [] };
 
 describe('reduceUiEvent (pure reducer)', () => {
   it('accumulates text deltas in order', () => {
@@ -16,7 +16,7 @@ describe('reduceUiEvent (pure reducer)', () => {
       const event: LlmUiEvent = { type: 'text_delta', text };
       state = reduceUiEvent(state, event);
     }
-    expect(state.text).toBe('Hello world');
+    expect(state.items).toEqual([{ type: 'text', text: 'Hello world' }]);
   });
 
   it('records each distinct tool call once by id', () => {
@@ -31,14 +31,14 @@ describe('reduceUiEvent (pure reducer)', () => {
     state = reduceUiEvent(state, delta);
     state = reduceUiEvent(state, delta); // duplicate id → ignored
     state = reduceUiEvent(state, { ...delta, toolUseId: 'tool-2', name: 'Glob' });
-    expect(state.toolCalls).toEqual([
-      { id: 'tool-1', name: 'ReadFile' },
-      { id: 'tool-2', name: 'Glob' },
+    expect(state.items).toEqual([
+      { type: 'tool', id: 'tool-1', name: 'ReadFile' },
+      { type: 'tool', id: 'tool-2', name: 'Glob' },
     ]);
   });
 
   it('ignores non-text, non-tool events without changing state', () => {
-    const before = { ...EMPTY, text: 'kept' };
+    const before: AgentUiState = { items: [{ type: 'text', text: 'kept' }] };
     const after = reduceUiEvent(before, { type: 'message_stop', stopReason: 'end_turn' });
     expect(after).toBe(before);
   });
@@ -61,7 +61,7 @@ function StreamHost(props: { readonly events: readonly LlmUiEvent[] }) {
   }, []);
   return (
     <Text>
-      {agent.state.text}|{agent.state.toolCalls.map((t) => t.name).join(',')}
+      {agent.state.items.map((item) => (item.type === 'text' ? item.text : item.name)).join('|')}
     </Text>
   );
 }
@@ -76,7 +76,7 @@ describe('useAgentTurn (live hook via host render)', () => {
     const { lastFrame } = render(<StreamHost events={events} />);
     // Allow the setTimeout(0) dispatch + the queueMicrotask flush to settle.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(lastFrame()).toBe('Hello!|');
+    expect(lastFrame()).toBe('Hello!');
   });
 
   it('reflects deduplicated tool calls in rendered output', async () => {
@@ -87,6 +87,18 @@ describe('useAgentTurn (live hook via host render)', () => {
     ];
     const { lastFrame } = render(<StreamHost events={events} />);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(lastFrame()).toBe('|ReadFile,Glob');
+    expect(lastFrame()).toBe('ReadFile|Glob');
+  });
+
+  it('preserves text/tool/text stream order', async () => {
+    const events: LlmUiEvent[] = [
+      { type: 'text_delta', text: 'before' },
+      { type: 'tool_input_delta', index: 0, toolUseId: 'a', name: 'ReadFile', partialJson: '{}' },
+      { type: 'text_delta', text: 'after' },
+    ];
+    const { lastFrame } = render(<StreamHost events={events} />);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(lastFrame()).toBe('before|ReadFile|after');
   });
 });

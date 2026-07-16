@@ -100,6 +100,9 @@ async function collectStep(
   const content = [...blocks.entries()]
     .sort(([left], [right]) => left - right)
     .map(([, block]) => block);
+  if (content.length === 0) {
+    throw new ProtocolError('LLM returned an empty assistant message', { recoverable: true });
+  }
   const toolCalls = content.filter(
     (block): block is Extract<ContentBlock, { readonly type: 'tool_use' }> =>
       block.type === 'tool_use',
@@ -232,6 +235,9 @@ export async function runAgentTurn(config: AgentTurnConfig): Promise<AgentTurnRe
   let usage: TokenUsage = { input: 0, output: 0 };
   let signatures: readonly string[] = [];
   try {
+    if (!Number.isInteger(maxSteps) || maxSteps <= 0) {
+      throw new ProtocolError('maxSteps must be a positive integer');
+    }
     for (let step = 1; step <= maxSteps; step += 1) {
       if (config.abortSignal.aborted) throw config.abortSignal.reason;
       const collected = await collectStep(config, history);

@@ -76,6 +76,9 @@ describe('MCP STDIO integration', () => {
     expect(manager.statuses).toEqual([
       expect.objectContaining({ id: 'stdio-fixture', state: 'ready' }),
     ]);
+    expect(manager.statuses[0]?.toolNames).toEqual([
+      { originalName: 'echo', localName: 'mcp__stdio-fixture__echo' },
+    ]);
     await manager.close();
     // After close, re-checking should be a no-op and not throw.
     await expect(manager.close()).resolves.toBeUndefined();

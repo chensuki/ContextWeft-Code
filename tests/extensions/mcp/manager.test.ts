@@ -7,7 +7,11 @@
  * behaviors that need a real child process live in `stdio.test.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { filterMcpTools, McpToolFilterError } from '../../../src/extensions/mcp/manager.js';
+import {
+  filterMcpTools,
+  McpToolFilterError,
+  redactMcpStatusError,
+} from '../../../src/extensions/mcp/manager.js';
 import type { McpToolDefinition } from '../../../src/extensions/mcp/types.js';
 
 const SERVER_ID = 'demo';
@@ -67,5 +71,14 @@ describe('filterMcpTools', () => {
     const error = result as { error: McpToolFilterError };
     expect(error.error.kind).toBe('denyTools');
     expect(error.error.missing).toEqual(['ghost']);
+  });
+});
+
+describe('MCP status redaction', () => {
+  it('redacts a credential-bearing error at the public status boundary', () => {
+    const error = redactMcpStatusError('Authorization: Bearer server-secret');
+
+    expect(error).toContain('[REDACTED]');
+    expect(error).not.toContain('server-secret');
   });
 });

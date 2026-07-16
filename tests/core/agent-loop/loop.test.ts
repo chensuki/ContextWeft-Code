@@ -279,6 +279,47 @@ describe('runAgentTurn', () => {
     expect(result.error?.message).toMatch(/maximum/i);
   });
 
+  it('fails an empty assistant response instead of completing a blank turn', async () => {
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'answer me',
+      llmClient: scriptedClient([[{ type: 'message_stop', stopReason: 'end_turn' }]]),
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.error?.name).toBe('ProtocolError');
+    expect(result.error?.message).toMatch(/empty/i);
+  });
+
+  it.each([
+    0, -1, 1.5,
+  ])('rejects invalid maxSteps=%s before calling the model', async (maxSteps) => {
+    let calls = 0;
+    const result = await runAgentTurn({
+      systemPrompt: 'system',
+      messages: [],
+      userMessage: 'answer me',
+      llmClient: {
+        async *stream() {
+          calls += 1;
+          yield { type: 'message_stop' as const, stopReason: 'end_turn' };
+        },
+      },
+      toolRegistry: registry(),
+      cwd: process.cwd(),
+      abortSignal: new AbortController().signal,
+      maxSteps,
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.error?.message).toMatch(/positive integer/i);
+    expect(calls).toBe(0);
+  });
+
   it('appends a second turn without mutating the first result history', async () => {
     const first = await runAgentTurn({
       systemPrompt: 'system',
