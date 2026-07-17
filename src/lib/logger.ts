@@ -22,16 +22,19 @@ const LEVEL_PRIORITY: Readonly<Record<LogLevel, number>> = {
 const SECRET_KEY_PATTERN = /(api[_-]?key|token|secret|password|authorization)/i;
 
 function redactString(value: string): string {
-  return value
-    .replace(/Authorization:\s*(?:Bearer\s+)?[^\s]+/gi, 'Authorization: [REDACTED]')
-    .replace(/(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, '$1[REDACTED]@')
-    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi, '$1[REDACTED]')
-    // Redact sensitive values embedded in JSON-like strings, e.g.
-    // {"token":"value"} or "apiKey":"value" (EVAL-007).
-    .replace(
-      /("(?:api[_-]?key|token|secret|password|authorization)"\s*:\s*)"[^"]*"/gi,
-      '$1"[REDACTED]"',
-    );
+  return (
+    value
+      .replace(/Authorization:\s*(?:Bearer\s+)?[^\s]+/gi, 'Authorization: [REDACTED]')
+      .replace(/((?:Set-)?Cookie:\s*)[^\r\n]*/gi, '$1[REDACTED]')
+      .replace(/(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, '$1[REDACTED]@')
+      .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi, '$1[REDACTED]')
+      // Redact sensitive values embedded in JSON-like strings, e.g.
+      // {"token":"value"} or {'apiKey':'value'} (EVAL-007).
+      .replace(
+        /((["'])(?:api[_-]?key|token|secret|password|authorization)\2\s*:\s*)(["'])[^"']*\3/gi,
+        '$1$3[REDACTED]$3',
+      )
+  );
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

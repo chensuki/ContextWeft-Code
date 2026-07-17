@@ -29,6 +29,16 @@ describe('redactSensitive', () => {
       message: 'LLM_API_KEY=[REDACTED] is invalid',
     });
   });
+
+  it('redacts JSON-style key/value with single quotes', () => {
+    expect(redactSensitive("body = {'token':'secret-value'}")).toBe(
+      "body = {'token':'[REDACTED]'}",
+    );
+  });
+
+  it('redacts Cookie header values', () => {
+    expect(redactSensitive('Cookie: sessionid=secret-value; path=/')).toBe('Cookie: [REDACTED]');
+  });
 });
 
 describe('createLogger', () => {
