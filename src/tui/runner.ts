@@ -1,7 +1,8 @@
 import { runAgentTurn } from '../core/agent-loop/loop.js';
+import type { AgentUiEvent } from '../core/agent-loop/types.js';
 import type { ToolRegistryView } from '../core/tool-registry/index.js';
 import type { ExtensionRuntime, TurnLease } from '../extensions/types.js';
-import type { LlmClient, LlmUiEvent } from '../llm/types.js';
+import type { LlmClient } from '../llm/types.js';
 import type { Message } from '../core/types.js';
 import type { ConversationRunner } from './hooks/useConversation.js';
 
@@ -24,7 +25,7 @@ export interface ExtensionRuntimeHandle {
 /** Creates an Agent Turn runner that acquires/releases a Turn lease each run. */
 export function createRunner(
   dependencies: AgentRunnerDependencies,
-  onEvent: (event: LlmUiEvent) => void,
+  onEvent: (event: AgentUiEvent) => void,
   onStart: () => void,
   onFinish: () => void,
   extensions?: ExtensionRuntimeHandle,
@@ -67,7 +68,10 @@ export function createRunner(
  * In the pending-message path the trailing message is an assistant response,
  * which never matches, so it is preserved unchanged.
  */
-function stripTrailingUserMessage(messages: readonly Message[], userMessage: string): readonly Message[] {
+function stripTrailingUserMessage(
+  messages: readonly Message[],
+  userMessage: string,
+): readonly Message[] {
   if (messages.length === 0) return messages;
   const last = messages[messages.length - 1];
   if (last === undefined) return messages;

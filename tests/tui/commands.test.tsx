@@ -4,12 +4,14 @@ import { render } from 'ink-testing-library';
 import { type ReactElement, useRef, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { AgentTurnResult } from '../../src/core/agent-loop/types.js';
+import { ToolRegistryBuilder } from '../../src/core/tool-registry/index.js';
 import type { HooksStatusProvider } from '../../src/extensions/commands/builtins/hooks.js';
 import type { McpStatusProvider } from '../../src/extensions/commands/builtins/mcp.js';
 import type { SkillStatusProvider } from '../../src/extensions/commands/builtins/skill.js';
 import type { CommandRegistryView } from '../../src/extensions/commands/types.js';
 import { createSessionExtensionController } from '../../src/extensions/skills/session-state.js';
 import type { LoadedSkill } from '../../src/extensions/skills/types.js';
+import { App } from '../../src/tui/app.js';
 import { ExtensionStatus } from '../../src/tui/components/ExtensionStatus.js';
 import {
   type ConversationState,
@@ -438,6 +440,40 @@ describe('ExtensionStatus component', () => {
     expect(frame).not.toContain('Authorization');
     expect(frame).not.toContain('Bearer');
     expect(frame).not.toContain('api_key');
+  });
+
+  it('renders extension status below the input area', () => {
+    const projection: ExtensionProjection = {
+      ...skillStatusWith({
+        name: 'review',
+        description: 'Review code',
+        root: '/fixture/review',
+        body: 'Review workflow',
+        filePath: '/fixture/review/SKILL.md',
+        source: 'project',
+      }).projection,
+      activeSkillNames: ['review'],
+    };
+    const toolRegistry = new ToolRegistryBuilder({
+      checkPermission: () => ({ allowed: true }),
+    }).build();
+    const { lastFrame } = render(
+      <App
+        llmClient={{
+          async *stream() {
+            yield { type: 'text_delta', text: 'unused' } as const;
+          },
+        }}
+        toolRegistry={toolRegistry}
+        systemPrompt="system"
+        cwd={process.cwd()}
+        extensionProjection={projection}
+      />,
+    );
+    const frame = lastFrame() ?? '';
+
+    expect(frame).toContain('review');
+    expect(frame.indexOf('>')).toBeLessThan(frame.indexOf('Active skills: review'));
   });
 });
 

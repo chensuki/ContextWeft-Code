@@ -1,7 +1,22 @@
 import type { LLMError } from '../../llm/errors.js';
 import type { LlmClient, LlmUiEvent, TokenUsage } from '../../llm/types.js';
 import type { ToolRegistryView } from '../tool-registry/index.js';
-import type { ContentBlock, Message, OpaqueLlmBlock, Role } from '../types.js';
+import type { ContentBlock, Message, OpaqueLlmBlock, Role, ToolResult } from '../types.js';
+
+/** Display-safe lifecycle events emitted by an Agent Turn. */
+export type AgentUiEvent =
+  | LlmUiEvent
+  | {
+      readonly type: 'tool_call';
+      readonly toolUseId: string;
+      readonly name: string;
+      readonly input: unknown;
+    }
+  | {
+      readonly type: 'tool_result';
+      readonly toolUseId: string;
+      readonly result: Pick<ToolResult, 'content' | 'is_error' | 'is_recoverable'>;
+    };
 
 export interface AgentTurnConfig {
   readonly systemPrompt: string;
@@ -13,7 +28,7 @@ export interface AgentTurnConfig {
   readonly abortSignal: AbortSignal;
   readonly maxSteps?: number;
   readonly loopWindow?: number;
-  readonly onEvent?: (event: LlmUiEvent) => void;
+  readonly onEvent?: (event: AgentUiEvent) => void;
   readonly onStep?: (snapshot: AgentStepSnapshot) => void;
   /**
    * Internal extension context injected between the runtime context and the

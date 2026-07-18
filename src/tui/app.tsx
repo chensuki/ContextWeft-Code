@@ -101,7 +101,14 @@ export function App(props: AppProps): ReactElement {
       ))}
       {agentUi.state.items.map((item, index) =>
         item.type === 'tool' ? (
-          <ToolCall key={item.id} name={item.name} />
+          <Box key={item.id} flexDirection="column">
+            <ToolCall name={item.name} input={item.input} />
+            {item.result !== undefined ? (
+              <Text color={item.result.is_error ? COLORS.error : COLORS.success}>
+                {`${item.result.is_error ? '❌' : '✅'} ${item.result.content}`}
+              </Text>
+            ) : null}
+          </Box>
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: streamed text items are append-only
           <Text key={`stream-text-${index}`}>{item.text}</Text>
@@ -117,6 +124,14 @@ export function App(props: AppProps): ReactElement {
         <Text color={COLORS.notice}>{conversation.state.notice}</Text>
       ) : null}
       {extensions.lastNotice ? <Text color={COLORS.notice}>{extensions.lastNotice}</Text> : null}
+      {exiting ? (
+        <Text>{summarizeSession(conversation.state.messages)}</Text>
+      ) : (
+        <>
+          <InputBox value={input} onChange={setInput} onSubmit={submit} />
+          <Text dimColor>Ctrl+O newline · Ctrl+C cancel/exit</Text>
+        </>
+      )}
       {projection !== null ? (
         <ExtensionStatus
           generationId={projection.generationId}
@@ -130,14 +145,6 @@ export function App(props: AppProps): ReactElement {
           ]}
         />
       ) : null}
-      {exiting ? (
-        <Text>{summarizeSession(conversation.state.messages)}</Text>
-      ) : (
-        <>
-          <InputBox value={input} onChange={setInput} onSubmit={submit} />
-          <Text dimColor>Ctrl+O newline · Ctrl+C cancel/exit</Text>
-        </>
-      )}
     </Box>
   );
 }

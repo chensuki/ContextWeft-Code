@@ -61,3 +61,5 @@ package-lock.json
 _archive/
 .contextweft/
 .claude/
+temp/
+tmp/

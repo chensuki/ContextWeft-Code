@@ -365,7 +365,7 @@ function foldResult(event: HookEvent, result: HookRunResult, acc: EventAccumulat
 /** Builds the immutable {@link HookEventResult} from a completed accumulator. */
 function toEventResult(acc: EventAccumulator): HookEventResult {
   return Object.freeze({
-    context: acc.contexts.join(''),
+    context: acc.contexts.join('\n'),
     warnings: Object.freeze(acc.warnings),
     ...(acc.blocked !== null ? { blocked: acc.blocked } : {}),
     ...(acc.error !== null ? { error: acc.error } : {}),

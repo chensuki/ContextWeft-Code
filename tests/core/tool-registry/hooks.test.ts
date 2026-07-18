@@ -244,7 +244,26 @@ describe('ToolRegistryView hook pipeline (SPEC §11.2)', () => {
 
     expect(result.is_error).toBe(false);
     // Pre context is prepended, post context appended (SPEC §11.4 concatenation order).
-    expect(result.content).toBe('[pre]ran[post]');
+    expect(result.content).toBe('[pre]\nran\n[post]');
+  });
+
+  it('strips terminal control sequences from Hook context before returning it', async () => {
+    const builder = new ToolRegistryBuilder({
+      checkPermission: () => ({ allowed: true }),
+      hooks: recordingHooks([], {
+        PreToolUse: { context: '\u001b[2J\u001b[31mpre\u001b[0m\f', warnings: [] },
+        PostToolUse: { context: '\u001b[Hpost', warnings: [] },
+      }),
+    });
+    builder.add(
+      recordingTool(async () => ({ content: 'ran', is_error: false, is_recoverable: false })),
+    );
+
+    const result = await builder.build().execute('Demo', {}, context());
+
+    expect(result.content).toBe('pre\nran\npost');
+    expect(result.content).not.toContain('\u001b');
+    expect(result.content).not.toContain('\f');
   });
 
   it('redacts credentials from Hook payloads and returned context', async () => {
@@ -270,7 +289,7 @@ describe('ToolRegistryView hook pipeline (SPEC §11.2)', () => {
       { apiKey: '[REDACTED]', nested: { token: '[REDACTED]' } },
       { apiKey: '[REDACTED]', nested: { token: '[REDACTED]' } },
     ]);
-    expect(result.content).toBe('token=[REDACTED] ranapi_key=[REDACTED]');
+    expect(result.content).toBe('token=[REDACTED] \nran\napi_key=[REDACTED]');
     expect(result.content).not.toContain('secret');
   });
 

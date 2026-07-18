@@ -256,7 +256,7 @@ describe('createHookRunner ordering and fail policy', () => {
     const result = await runner.runEvent('PostToolUse', preUsePayload());
     expect(result.warnings).toEqual([]);
     // z (order 0), then a, then b (order 1, id asc).
-    expect(result.context).toBe('from-fixture'.repeat(3));
+    expect(result.context).toBe(Array.from({ length: 3 }, () => 'from-fixture').join('\n'));
   });
 
   it('stops remaining PreToolUse Hooks on the first block', async () => {

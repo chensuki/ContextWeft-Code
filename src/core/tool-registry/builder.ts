@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { redactSensitive } from '../../lib/logger.js';
 import type { LlmToolDefinition } from '../../llm/types.js';
 import type { ToolResult } from '../types.js';
@@ -104,10 +105,19 @@ function hookPayload(
   return Object.freeze({ cwd: context.cwd, toolName, input: redactSensitive(input) });
 }
 
-/** Redacts credential-like text returned by an untrusted Hook program. */
+/** Redacts secrets and removes terminal controls returned by an untrusted Hook. */
 function redactHookText(value: string): string {
   const redacted = redactSensitive(value);
-  return typeof redacted === 'string' ? redacted : '';
+  if (typeof redacted !== 'string') return '';
+  const normalized = stripVTControlCharacters(redacted)
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n');
+  return [...normalized]
+    .filter((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return character === '\n' || character === '\t' || (code >= 32 && code !== 127);
+    })
+    .join('');
 }
 
 /**
@@ -131,9 +141,12 @@ function preHookBlockedResult(result: HookEventResult): ToolResult {
  */
 function withHookContext(result: ToolResult, preContext: string, postContext: string): ToolResult {
   if (preContext.length === 0 && postContext.length === 0) return result;
+  const sections = [redactHookText(preContext), result.content, redactHookText(postContext)].filter(
+    (section) => section.length > 0,
+  );
   return {
     ...result,
-    content: `${redactHookText(preContext)}${result.content}${redactHookText(postContext)}`,
+    content: sections.join('\n'),
   };
 }
 

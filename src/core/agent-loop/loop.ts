@@ -96,6 +96,17 @@ async function collectStep(
     if (event.type === 'error') throw event.error;
     if (event.type === 'usage') usage = addUsage(usage, event.usage);
     handleDelta(event, fragments, blocks, text);
+    if (event.type === 'content_block_stop') {
+      const block = blocks.get(event.index);
+      if (block?.type === 'tool_use') {
+        config.onEvent?.({
+          type: 'tool_call',
+          toolUseId: block.id,
+          name: block.name,
+          input: redactSensitive(block.input),
+        });
+      }
+    }
   }
   const content = [...blocks.entries()]
     .sort(([left], [right]) => left - right)
@@ -175,12 +186,22 @@ async function executeTools(
   calls: CollectedStep['toolCalls'],
 ): Promise<Message> {
   const results = await Promise.all(
-    calls.map((call) =>
-      config.toolRegistry.execute(call.name, call.input, {
+    calls.map(async (call) => {
+      const result = await config.toolRegistry.execute(call.name, call.input, {
         cwd: config.cwd,
         abortSignal: config.abortSignal,
-      }),
-    ),
+      });
+      config.onEvent?.({
+        type: 'tool_result',
+        toolUseId: call.id,
+        result: {
+          content: String(redactSensitive(result.content)),
+          is_error: result.is_error,
+          is_recoverable: result.is_recoverable,
+        },
+      });
+      return result;
+    }),
   );
   return {
     role: 'user',

@@ -81,6 +81,15 @@ describe('Bash', () => {
     expect(result.content).toContain('truncated');
   });
 
+  it('does not split UTF-8 characters at the bounded head boundary', async () => {
+    const script = "process.stdout.write('a'.repeat(524287) + '中' + 'x'.repeat(600000) + '尾')";
+    const result = await bashTool.run({ command: nodeCommand(script) }, context());
+
+    expect(result.content).toContain('truncated');
+    expect(result.content).not.toContain('\uFFFD');
+    expect(result.content).toContain('尾');
+  });
+
   it('terminates a timed-out command with explicit metadata', async () => {
     const result = await bashTool.run(
       { command: nodeCommand('setTimeout(() => {}, 2000)'), timeout: 30 },

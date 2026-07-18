@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import { createZodValidator } from '../core/tool-registry/validator.js';
 import type { Tool, ToolContext } from '../core/tool-registry/types.js';
@@ -15,6 +16,20 @@ const INPUT_SCHEMA = z.object({
   timeout: z.number().int().positive().max(DEFAULT_BASH_TIMEOUT_MS).optional(),
 });
 type BashInput = z.infer<typeof INPUT_SCHEMA>;
+
+function decodeHead(buffer: Buffer): string {
+  return new StringDecoder('utf8').write(buffer);
+}
+
+function decodeTail(buffer: Buffer): string {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const byte = buffer[offset];
+    if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+    offset += 1;
+  }
+  return buffer.subarray(offset).toString('utf8');
+}
 
 class BoundedOutput {
   readonly #half = Math.floor(MAX_OUTPUT_BYTES / 2);
@@ -34,7 +49,7 @@ class BoundedOutput {
   toString(): string {
     if (this.#total <= MAX_OUTPUT_BYTES) return Buffer.concat([this.#head, this.#tail]).toString();
     const omitted = this.#total - this.#head.length - this.#tail.length;
-    return `${this.#head.toString()}\n...[truncated ${omitted} bytes]...\n${this.#tail.toString()}`;
+    return `${decodeHead(this.#head)}\n...[truncated ${omitted} bytes]...\n${decodeTail(this.#tail)}`;
   }
 }
 

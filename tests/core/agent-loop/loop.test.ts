@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { runAgentTurn } from '../../../src/core/agent-loop/loop.js';
+import type { AgentUiEvent } from '../../../src/core/agent-loop/types.js';
 import {
   ToolRegistryBuilder,
   type ToolRegistryView,
@@ -44,7 +45,7 @@ function tool(name: string, run: Tool['run']): Tool {
 describe('runAgentTurn', () => {
   it('completes a text-only turn without mutating input history', async () => {
     const input: readonly Message[] = [{ role: 'user', content: 'earlier' }];
-    const events: LlmStreamEvent[] = [];
+    const events: AgentUiEvent[] = [];
     const result = await runAgentTurn({
       systemPrompt: 'system',
       messages: input,
@@ -75,6 +76,7 @@ describe('runAgentTurn', () => {
   it('executes tools concurrently and restores result order before the next model step', async () => {
     let active = 0;
     let maximumActive = 0;
+    const events: AgentUiEvent[] = [];
     const makeRun =
       (label: string): Tool['run'] =>
       async () => {
@@ -117,10 +119,25 @@ describe('runAgentTurn', () => {
       toolRegistry: registry([tool('A', makeRun('A')), tool('B', makeRun('B'))]),
       cwd: process.cwd(),
       abortSignal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
     });
 
     expect(result.status).toBe('completed');
     expect(maximumActive).toBe(2);
+    expect(events).toContainEqual({
+      type: 'tool_call',
+      toolUseId: 'a',
+      name: 'A',
+      input: { value: 1 },
+    });
+    expect(events).toContainEqual({
+      type: 'tool_result',
+      toolUseId: 'a',
+      result: { content: 'A', is_error: false, is_recoverable: false },
+    });
+    expect(events.findIndex((event) => event.type === 'tool_result')).toBeLessThan(
+      events.map((event) => event.type).lastIndexOf('text_delta'),
+    );
     const resultMessage = result.messages.find(
       (message) =>
         Array.isArray(message.content) &&
@@ -133,7 +150,7 @@ describe('runAgentTurn', () => {
   });
 
   it('redacts opaque blocks from UI events and step snapshots while preserving live history', async () => {
-    const visible: LlmStreamEvent[] = [];
+    const visible: { readonly type: string }[] = [];
     const snapshots: unknown[] = [];
     const result = await runAgentTurn({
       systemPrompt: 'system',
