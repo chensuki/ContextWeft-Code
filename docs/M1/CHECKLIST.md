@@ -86,7 +86,7 @@
 - [x] **E.1** **流式渲染**:能看到 token-by-token 出现,无明显卡顿
 - [x] **E.2** **工具调用可视化**:看到 `🔧 ReadFile(/path/...)` 灰色行
 - [x] **E.3** **工具结果**:成功 → 绿色 ✅ 前缀,失败 → 红色 ❌ 前缀
-- [x] **E.4** **多行输入**:Ctrl+O 插入换行且不提交,Enter 提交
+- [x] **E.4** **多行输入**:Ctrl+O 在光标位置插入换行且不提交,Enter 提交;↑/↓ 在草稿内按行移动并尽量保持列号,空行和行尾光标可见
 - [x] **E.5** **不阻塞输入**:Turn 运行时仍可编辑;首次提交保存为唯一 pending message
 - [x] **E.6** **快捷键 Ctrl+C**:运行中中断请求;空闲时退出
   - ⚠️ 功能经真实 API 复验正常(commit 792c9a1 修复了 transient state 残留);TUI 层 Ctrl+C 信号的自动化用例缺失,进程级 abort 已由 bash.test.ts 覆盖
@@ -94,6 +94,7 @@
 - [x] **E.8** **Pending 消费**:当前 Turn 完成、失败或取消后自动启动 pending Turn,全程最多一个活跃 Turn
 - [x] **E.9** **批量渲染**:同一渲染周期收到多个 text delta 时合并 React state 更新,最终文本顺序和内容不变
 - [x] **E.10** **存储历史渲染**:`Message` 组件/历史投影忽略 `visibility: 'internal'` 消息、`opaque_llm` 值和 snapshot 脱敏占位符,三者都不得出现在终端
+- [x] **E.11** **粘贴与重绘隔离**:bracketed paste 的完整多行文本在当前光标处一次插入且提交值不丢行;已完成历史通过 Ink `Static` 固化,流式 token、状态与输入框更新不反复重绘历史
 
 ## F. 性能验收(P95)
 

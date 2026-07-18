@@ -1,6 +1,7 @@
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Static, Text, useApp, useInput } from 'ink';
 import Spinner from 'ink-spinner';
 import { type ReactElement, useCallback, useState, useSyncExternalStore } from 'react';
+import type { Message } from '../core/types.js';
 import type { SessionExtensionController } from '../extensions/skills/session-state.js';
 import { COLORS } from './colors.js';
 import { ExtensionStatus } from './components/ExtensionStatus.js';
@@ -25,6 +26,26 @@ export type AppProps = AgentRunnerDependencies & {
   /** Session skill controller; required to activate skills via `/skill use`. */
   readonly sessionController?: SessionExtensionController;
 };
+
+type TranscriptItem =
+  | { readonly id: 'header'; readonly kind: 'header' }
+  | { readonly id: string; readonly kind: 'message'; readonly message: Message };
+
+function transcriptItems(messages: readonly Message[]): TranscriptItem[] {
+  return [
+    { id: 'header', kind: 'header' },
+    ...messages.map((message, index) => ({
+      id: `message-${index}`,
+      kind: 'message' as const,
+      message,
+    })),
+  ];
+}
+
+function transcriptItem(item: TranscriptItem): ReactElement {
+  if (item.kind === 'header') return <Text bold>ContextWeftCode</Text>;
+  return <MessageView message={item.message} />;
+}
 
 function useExitControl(status: 'idle' | 'running', cancel: () => void): boolean {
   const { exit } = useApp();
@@ -94,11 +115,9 @@ export function App(props: AppProps): ReactElement {
   );
   return (
     <Box flexDirection="column" paddingX={1}>
-      <Text bold>ContextWeftCode</Text>
-      {conversation.state.messages.map((message, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: conversation history is append-only and never reordered
-        <MessageView key={`${message.role}-${index}`} message={message} />
-      ))}
+      <Static items={transcriptItems(conversation.state.messages)}>
+        {(item) => <Box key={item.id}>{transcriptItem(item)}</Box>}
+      </Static>
       {agentUi.state.items.map((item, index) =>
         item.type === 'tool' ? (
           <Box key={item.id} flexDirection="column">

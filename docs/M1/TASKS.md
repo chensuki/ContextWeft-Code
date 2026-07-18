@@ -130,6 +130,7 @@
 - [x] **T6.9** TUI 单测:Ctrl+O、单活跃 Turn、pending 容量 1、自动消费、重复提交提示、Ctrl+C 清理和 batched render;组件/历史测试证明 internal 消息、opaque 值及 snapshot 脱敏占位符均不渲染
   - ⚠️ 缺口:Ctrl+C 信号清理的 TUI 层用例缺失(bash.test.ts 已覆盖进程级 abort);重复提交提示仅通过 notice 文案间接覆盖,无独立用例。batched render、单活跃 Turn、pending、自动消费、组件脱敏均已覆盖
 - [x] **T6.10** `src/tui/index.tsx`:导出 `renderApp()`
+- [x] **T6.11** 修复多行输入与长历史重绘:用项目内受控编辑器替代 `ink-text-input` 的私有光标模型;单一 `useInput` 处理 Ctrl+O/Enter/方向键/删除,`usePaste` 原子插入完整文本,Unicode grapheme 安全;已完成历史使用 Ink `Static` 固化,动态流与输入区继续增量渲染。真实按键、bracketed paste、行间移动和非 debug Ink 静态历史回归测试通过;未实现已提交命令历史。
 
 **Phase 6 Done 标志**:能启动 TUI,流式看到 token,能看到工具调用。
 

@@ -1,10 +1,76 @@
 // @vitest-environment jsdom
 import { Text } from 'ink';
 import { render } from 'ink-testing-library';
+import { type ReactElement, useState } from 'react';
 import { describe, expect, it } from 'vitest';
+import { InputBox } from '../../src/tui/components/InputBox.js';
 import { MessageView } from '../../src/tui/components/Message.js';
 import { ToolCall } from '../../src/tui/components/ToolCall.js';
 import type { Message } from '../../src/core/types.js';
+
+function InputHarness(props: { readonly onSubmit: (value: string) => void }): ReactElement {
+  const [value, setValue] = useState('');
+  return <InputBox value={value} onChange={setValue} onSubmit={props.onSubmit} />;
+}
+
+function flushInput(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+async function writeInput(stdin: { write(data: string): void }, data: string): Promise<void> {
+  stdin.write(data);
+  await flushInput();
+}
+
+describe('InputBox', () => {
+  it('inserts Ctrl+O newline at the caret without inserting the letter o', async () => {
+    const submitted: string[] = [];
+    const { stdin } = render(<InputHarness onSubmit={(value) => submitted.push(value)} />);
+
+    for (const character of 'abc') await writeInput(stdin, character);
+    await writeInput(stdin, '\u001B[D');
+    await writeInput(stdin, '\u001B[D');
+    await writeInput(stdin, '\u000F');
+    await writeInput(stdin, '\r');
+
+    expect(submitted).toEqual(['a\nbc']);
+  });
+
+  it('preserves a complete bracketed multiline paste on submit', async () => {
+    const submitted: string[] = [];
+    const { stdin } = render(<InputHarness onSubmit={(value) => submitted.push(value)} />);
+    const pasted = '已完成所有任务：\n\n1. 创建文件\n2. 阅读文档\n3. 写入总结';
+
+    await writeInput(stdin, `\u001B[200~${pasted}\u001B[201~`);
+    await writeInput(stdin, '\r');
+
+    expect(submitted).toEqual([pasted]);
+  });
+
+  it('moves vertically within multiline input while preserving the preferred column', async () => {
+    const submitted: string[] = [];
+    const { stdin } = render(<InputHarness onSubmit={(value) => submitted.push(value)} />);
+
+    await writeInput(stdin, '\u001B[200~abcd\nx\nwxyz\u001B[201~');
+    await writeInput(stdin, '\u001B[A');
+    await writeInput(stdin, '\u001B[A');
+    await writeInput(stdin, 'Z');
+    await writeInput(stdin, '\r');
+
+    expect(submitted).toEqual(['abcdZ\nx\nwxyz']);
+  });
+
+  it('backspaces one Unicode grapheme instead of corrupting an emoji', async () => {
+    const submitted: string[] = [];
+    const { stdin } = render(<InputHarness onSubmit={(value) => submitted.push(value)} />);
+
+    await writeInput(stdin, '\u001B[200~👩‍💻\u001B[201~');
+    await writeInput(stdin, '\u007F');
+    await writeInput(stdin, '\r');
+
+    expect(submitted).toEqual(['']);
+  });
+});
 
 describe('ToolCall', () => {
   it('renders the tool name and serialized input', () => {
@@ -82,7 +148,13 @@ describe('MessageView', () => {
     const bad: Message = {
       role: 'user',
       content: [
-        { type: 'tool_result', tool_use_id: 't2', content: 'boom', is_error: true, is_recoverable: true },
+        {
+          type: 'tool_result',
+          tool_use_id: 't2',
+          content: 'boom',
+          is_error: true,
+          is_recoverable: true,
+        },
       ],
     };
     const okFrame = render(<MessageView message={ok} />).lastFrame() ?? '';

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { ToolRegistryBuilder } from '../../src/core/tool-registry/index.js';
 import type { Message } from '../../src/core/types.js';
 import type { ExtensionRuntime, RuntimeGeneration, TurnLease } from '../../src/extensions/types.js';
-import { appendMultiline } from '../../src/tui/components/InputBox.js';
 import { MessageView } from '../../src/tui/components/Message.js';
 import {
   clearConversation,
@@ -365,8 +364,7 @@ describe('TUI projections', () => {
     expect(JSON.stringify(rendered)).not.toContain('hidden-value');
   });
 
-  it('appends Ctrl+O newlines and reduces UI-safe stream events', () => {
-    expect(appendMultiline('one')).toBe('one\n');
+  it('reduces UI-safe stream events', () => {
     const text = reduceUiEvent({ items: [] }, { type: 'text_delta', text: 'hello' });
     const tool = reduceUiEvent(text, {
       type: 'tool_input_delta',
